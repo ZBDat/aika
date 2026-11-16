@@ -1,0 +1,19 @@
+:80 {
+	encode zstd gzip
+
+	reverse_proxy app:8000 {
+		# websocket upgrade (/api/events) is passed through by default
+		flush_interval -1
+	}
+
+	log {
+		output stderr
+		format console
+	}
+}
+
+# 迁移到服务器后想开 TLS，把上面的 :80 改成主机名即可，Caddy 会自动签发/自签：
+#
+# aikg.example.lan {
+# 	reverse_proxy app:8000
+# }

@@ -1,0 +1,21 @@
+# runtime state (vault is its own git repository)
+data/
+vault/
+.env
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+build/
+
+# web
+node_modules/
+web/dist/
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/
