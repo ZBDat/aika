@@ -25,6 +25,12 @@ export interface NoteLink {
   kind: string;
 }
 
+export interface Backlink {
+  path: string;
+  title: string;
+  kinds: string[];
+}
+
 export interface NoteDetail {
   path: string;
   content: string;
@@ -33,6 +39,45 @@ export interface NoteDetail {
   etag: string;
   title: string;
   links: NoteLink[];
+  backlinks: Backlink[];
+}
+
+export interface GraphNode {
+  id: string;
+  path: string | null;
+  label: string;
+  title: string;
+  type: string | null;
+  status: string | null;
+  level: number | null;
+  topic: string[];
+  degree: number;
+  missing: boolean;
+}
+
+export interface GraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: string;
+  kinds: string[];
+}
+
+export interface GraphResponse {
+  focus: string | null;
+  depth: number;
+  explore: boolean;
+  truncated: boolean;
+  total_nodes: number;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface GraphParams {
+  focus?: string;
+  depth?: number;
+  explore?: boolean;
+  limit?: number;
 }
 
 export interface NoteListResponse {
@@ -109,6 +154,16 @@ export const api = {
     }),
 
   deleteNote: (path: string) => request<{ deleted: boolean }>(noteUrl(path), { method: "DELETE" }),
+
+  graph: (params: GraphParams = {}) => {
+    const search = new URLSearchParams();
+    if (params.focus) search.set("focus", params.focus);
+    if (params.depth !== undefined) search.set("depth", String(params.depth));
+    if (params.explore) search.set("explore", "true");
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+    const query = search.toString();
+    return request<GraphResponse>(`/api/graph${query ? `?${query}` : ""}`);
+  },
 
   health: () => request<{ status: string; notes: number; links: number }>("/api/health"),
 };

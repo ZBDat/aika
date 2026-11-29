@@ -18,6 +18,7 @@ from . import __version__
 from .api import admin as admin_api
 from .api import auth as auth_api
 from .api import events as events_api
+from .api import graph as graph_api
 from .api import notes as notes_api
 from .auth import LoginThrottle
 from .config import Settings, resolve_secret
@@ -110,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth_api.router)
     app.include_router(notes_api.router)
+    app.include_router(graph_api.router)
     app.include_router(admin_api.router)
     app.include_router(events_api.router)
 

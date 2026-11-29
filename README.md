@@ -29,9 +29,17 @@ cd web && npm install && npm run dev     # http://localhost:5173，/api 代理�
 
 测试：`cd app && ..\.venv\Scripts\python -m pytest -q`
 
-## M0 已实现
+## 已实现
 
-登录会话、md 读写（ETag 乐观锁、路径校验、frontmatter 保留原格式）、SQLite 索引与重建、
-文件监听 + WebSocket 变更推送、vault git 自动提交、React 最小界面（列表 / 阅读 / 编辑 / 删除）。
+M0（除 HTTPS）：登录会话、md 读写（ETag 乐观锁、路径校验、frontmatter 保留原格式）、
+SQLite 索引与重建、文件监听 + WebSocket 变更推送、vault git 自动提交、
+React 最小界面（列表 / 阅读 / 编辑 / 删除）。
 
-未做（后续里程碑）：CodeMirror、未来节点、图视图、引导、淡化、FTS 搜索界面、骨架生成、TLS。
+图视图 v0：链接目标解析（标题 / 文件名 / aliases）、`GET /api/graph`；
+工作区三栏：左侧笔记列表、中间全库图、右侧笔记内容（选中笔记时出现）。
+打开笔记不会重排图，只平移聚焦到对应节点；节点对之间只画一条连线，图会缓慢浮动。
+列表与图默认只显示正式笔记：未来节点与未建链接只在"探索模式"下出现
+（未来节点 = 虚线圆，未建链接 = 红色虚线菱形）；rejected 墓碑始终不展示。
+
+未做（后续里程碑）：CodeMirror、future CRUD / 划选提取、骨架生成、阅读引导、
+淡化、FTS 搜索界面、去重合并、TLS。

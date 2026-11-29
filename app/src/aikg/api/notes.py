@@ -21,12 +21,18 @@ def list_notes(
     type: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
     topic: str | None = Query(default=None),
+    include_hidden: bool = Query(default=False, description="Include future/rejected notes"),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     index: Index = Depends(get_index),
 ) -> dict[str, object]:
     items, total = index.list_notes(
-        note_type=type, status=status_filter, topic=topic, limit=limit, offset=offset
+        note_type=type,
+        status=status_filter,
+        topic=topic,
+        limit=limit,
+        offset=offset,
+        include_hidden=include_hidden,
     )
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
@@ -36,6 +42,7 @@ def get_note(
     path: str,
     response: Response,
     vault: Vault = Depends(get_vault),
+    index: Index = Depends(get_index),
 ) -> dict[str, object]:
     note = vault.read(path)
     response.headers["ETag"] = f'"{note.etag}"'
@@ -47,6 +54,7 @@ def get_note(
         "etag": note.etag,
         "title": note.title,
         "links": [{"dst": dst, "kind": kind} for dst, kind in note.links],
+        "backlinks": index.backlinks(note.path),
     }
 
 
@@ -70,7 +78,8 @@ async def write_note(
         content = (await request.body()).decode("utf-8")
 
     note, created = vault.write(path, content, if_match=if_match)
-    index.upsert(note)
+    stat = vault.resolve(path).stat()
+    index.upsert(note, mtime=stat.st_mtime, size=stat.st_size)
 
     return JSONResponse(
         status_code=status.HTTP_201_CREATED if created else status.HTTP_200_OK,

@@ -12,9 +12,9 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .vault import Note, Vault, VaultError
+from .vault import Note, Vault, VaultError, normalize_link_name
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS app_meta (
@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS notes (
     status TEXT,
     level INTEGER,
     topic TEXT,
+    aliases TEXT NOT NULL DEFAULT '[]',
     updated TEXT,
     mtime REAL NOT NULL DEFAULT 0,
     size INTEGER NOT NULL DEFAULT 0
@@ -41,6 +42,12 @@ CREATE TABLE IF NOT EXISTS links (
     PRIMARY KEY (src, dst, kind)
 );
 CREATE INDEX IF NOT EXISTS links_dst_idx ON links(dst);
+CREATE TABLE IF NOT EXISTS link_names (
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (name, path)
+);
+CREATE INDEX IF NOT EXISTS link_names_path_idx ON link_names(path);
 CREATE TABLE IF NOT EXISTS access (
     path TEXT NOT NULL,
     opened_at TEXT NOT NULL
@@ -54,9 +61,24 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
 );
 """
 
-TABLES = ("notes_fts", "access", "links", "notes", "app_meta")
+TABLES = ("notes_fts", "access", "link_names", "links", "notes", "app_meta")
 
-FIELDS = "path, title, type, status, level, topic, updated"
+FIELDS = "path, title, type, status, level, topic, aliases, updated"
+
+MISSING_PREFIX = "missing:"
+MAX_MISSING_NODES = 100
+
+HIDDEN_STATUSES = frozenset({"future", "rejected"})
+
+KIND_PRIORITY = {
+    "part_of": 7,
+    "parents": 6,
+    "prereq": 5,
+    "related": 4,
+    "contrast": 3,
+    "sources": 2,
+    "mention": 1,
+}
 
 
 class Index:
@@ -127,7 +149,7 @@ class Index:
         with self._lock, conn:
             conn.execute("DELETE FROM notes WHERE path = ?", (note.path,))
             conn.execute(
-                f"INSERT INTO notes({FIELDS}, mtime, size) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO notes({FIELDS}, mtime, size) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     note.path,
                     note.title,
@@ -135,6 +157,7 @@ class Index:
                     note.status,
                     note.level,
                     json.dumps(note.topics, ensure_ascii=False),
+                    json.dumps(note.aliases, ensure_ascii=False),
                     note.updated,
                     float(mtime or 0.0),
                     int(size or 0),
@@ -144,6 +167,11 @@ class Index:
             conn.executemany(
                 "INSERT OR IGNORE INTO links(src, dst, kind) VALUES (?, ?, ?)",
                 [(note.path, dst, kind) for dst, kind in note.links],
+            )
+            conn.execute("DELETE FROM link_names WHERE path = ?", (note.path,))
+            conn.executemany(
+                "INSERT OR IGNORE INTO link_names(name, path) VALUES (?, ?)",
+                [(name, note.path) for name in sorted(_note_names(note))],
             )
             conn.execute("DELETE FROM notes_fts WHERE path = ?", (note.path,))
             conn.execute(
@@ -156,6 +184,7 @@ class Index:
         with self._lock, conn:
             conn.execute("DELETE FROM notes WHERE path = ?", (path,))
             conn.execute("DELETE FROM links WHERE src = ?", (path,))
+            conn.execute("DELETE FROM link_names WHERE path = ?", (path,))
             conn.execute("DELETE FROM notes_fts WHERE path = ?", (path,))
 
     def sync(self, vault: Vault) -> dict[str, int]:
@@ -195,7 +224,7 @@ class Index:
     def rebuild(self, vault: Vault) -> dict[str, int]:
         conn = self.conn
         with self._lock, conn:
-            for table in ("notes_fts", "access", "links", "notes"):
+            for table in ("notes_fts", "access", "link_names", "links", "notes"):
                 conn.execute(f"DELETE FROM {table}")
         return self.sync(vault)
 
@@ -214,10 +243,16 @@ class Index:
         topic: str | None = None,
         limit: int = 200,
         offset: int = 0,
+        include_hidden: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         where: list[str] = []
         args: list[Any] = []
 
+        if not include_hidden:
+            where.append(
+                "COALESCE(status, '') NOT IN ('future', 'rejected')"
+                " AND COALESCE(type, '') != 'future'"
+            )
         if note_type:
             where.append("type = ?")
             args.append(note_type)
@@ -261,6 +296,307 @@ class Index:
         ).fetchall()
         return [_row(row) for row in rows]
 
+    # -- graph -------------------------------------------------------------
+
+    def resolved_targets(self) -> dict[str, str]:
+        """wiki-link name -> note path. Real notes win over future tombstones."""
+        rows = self.conn.execute(
+            """
+            SELECT ln.name, ln.path, n.status, n.type
+            FROM link_names ln
+            JOIN notes n ON n.path = ln.path
+            ORDER BY (COALESCE(n.status, '') IN ('future', 'rejected')) ASC,
+                     LENGTH(ln.path) ASC,
+                     ln.path ASC
+            """
+        ).fetchall()
+        resolved: dict[str, str] = {}
+        for row in rows:
+            resolved.setdefault(row["name"], row["path"])
+        return resolved
+
+    def backlinks(
+        self, path: str, include_hidden: bool = False
+    ) -> list[dict[str, Any]]:
+        """Notes that link to `path`, grouped per source with their edge kinds."""
+        resolved = self.resolved_targets()
+        rows = self.conn.execute(
+            "SELECT src, dst, kind FROM links ORDER BY src, kind"
+        ).fetchall()
+        grouped: dict[str, list[str]] = {}
+        for row in rows:
+            if row["src"] == path:
+                continue
+            if resolved.get(normalize_link_name(row["dst"])) != path:
+                continue
+            kinds = grouped.setdefault(row["src"], [])
+            if row["kind"] not in kinds:
+                kinds.append(row["kind"])
+        if not grouped:
+            return []
+
+        meta = {
+            row["path"]: row
+            for row in self.conn.execute(
+                "SELECT path, title, status, type FROM notes WHERE path IN (%s)"
+                % ",".join("?" for _ in grouped),
+                list(grouped),
+            )
+        }
+        if not include_hidden:
+            grouped = {
+                src: kinds
+                for src, kinds in grouped.items()
+                if not _hidden_note(meta.get(src))
+            }
+        if not grouped:
+            return []
+
+        return [
+            {
+                "path": src,
+                "title": meta[src]["title"] if src in meta else src,
+                "kinds": grouped[src],
+            }
+            for src in sorted(grouped)
+        ]
+
+    def graph(
+        self,
+        focus: str | None = None,
+        depth: int = 2,
+        explore: bool = False,
+        limit: int = 300,
+    ) -> dict[str, Any]:
+        """Subgraph around `focus` (or whole vault when focus is None)."""
+        max_nodes = max(1, min(int(limit), 2000))
+        depth = max(0, min(int(depth), 6))
+        visible = self._visible_notes(explore)
+        merged_edges = self._merge_edges(self._raw_edges(visible))
+        if not explore:
+            merged_edges = [
+                edge
+                for edge in merged_edges
+                if not edge["target"].startswith(MISSING_PREFIX)
+            ]
+
+        degree = {path: 0 for path in visible}
+        for edge in merged_edges:
+            if edge["target"].startswith(MISSING_PREFIX):
+                continue
+            if edge["source"] in degree:
+                degree[edge["source"]] += 1
+            if edge["target"] in degree:
+                degree[edge["target"]] += 1
+
+        if focus:
+            focus = focus.replace("\\", "/").strip()
+            if focus not in visible:
+                return {
+                    "focus": focus,
+                    "depth": depth,
+                    "explore": explore,
+                    "truncated": False,
+                    "total_nodes": len(visible),
+                    "nodes": [],
+                    "edges": [],
+                }
+
+            adjacency: dict[str, set[str]] = {}
+            for edge in merged_edges:
+                if edge["target"].startswith(MISSING_PREFIX):
+                    continue
+                adjacency.setdefault(edge["source"], set()).add(edge["target"])
+                adjacency.setdefault(edge["target"], set()).add(edge["source"])
+
+            selected: set[str] = {focus}
+            frontier = [focus]
+            truncated = False
+            for _ in range(depth):
+                next_frontier: list[str] = []
+                for node in frontier:
+                    for neighbor in sorted(adjacency.get(node, ())):
+                        if neighbor in selected:
+                            continue
+                        if len(selected) >= max_nodes:
+                            truncated = True
+                            continue
+                        selected.add(neighbor)
+                        next_frontier.append(neighbor)
+                frontier = next_frontier
+                if not frontier or len(selected) >= max_nodes:
+                    break
+            order = sorted(selected, key=lambda item: (item != focus, item))
+        else:
+            ranked = sorted(
+                visible,
+                key=lambda path: (-degree[path], visible[path]["title"].casefold(), path),
+            )
+            truncated = len(ranked) > max_nodes
+            order = ranked[:max_nodes]
+            selected = set(order)
+
+        edges: list[dict[str, Any]] = []
+        missing: dict[str, str] = {}
+        for edge in merged_edges:
+            if edge["source"] not in selected:
+                continue
+            target = edge["target"]
+            is_missing = target.startswith(MISSING_PREFIX)
+            if target not in selected and not is_missing:
+                continue
+            edges.append(
+                {
+                    "id": f"{edge['source']}|{target}|{edge['kind']}",
+                    "source": edge["source"],
+                    "target": target,
+                    "kind": edge["kind"],
+                    "kinds": edge["kinds"],
+                }
+            )
+            if is_missing:
+                missing[target] = edge.get("label") or target[len(MISSING_PREFIX):]
+
+        if len(missing) > MAX_MISSING_NODES:
+            keep = dict(sorted(missing.items())[:MAX_MISSING_NODES])
+            edges = [
+                edge
+                for edge in edges
+                if not edge["target"].startswith(MISSING_PREFIX) or edge["target"] in keep
+            ]
+            missing = keep
+            truncated = True
+
+        nodes: list[dict[str, Any]] = []
+        for path in order:
+            note = visible[path]
+            nodes.append(
+                {
+                    "id": path,
+                    "path": path,
+                    "label": note["title"],
+                    "title": note["title"],
+                    "type": note["type"],
+                    "status": note["status"],
+                    "level": note["level"],
+                    "topic": note["topic"],
+                    "degree": degree.get(path, 0),
+                    "missing": False,
+                }
+            )
+        for node_id, label in sorted(missing.items()):
+            nodes.append(
+                {
+                    "id": node_id,
+                    "path": None,
+                    "label": label,
+                    "title": label,
+                    "type": None,
+                    "status": None,
+                    "level": None,
+                    "topic": [],
+                    "degree": 1,
+                    "missing": True,
+                }
+            )
+
+        return {
+            "focus": focus,
+            "depth": depth,
+            "explore": explore,
+            "truncated": truncated,
+            "total_nodes": len(visible),
+            "nodes": nodes,
+            "edges": edges,
+        }
+
+    def _visible_notes(self, explore: bool) -> dict[str, dict[str, Any]]:
+        hidden = {"rejected"} if explore else HIDDEN_STATUSES
+        rows = self.conn.execute(f"SELECT {FIELDS} FROM notes").fetchall()
+        visible: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            item = _row(row)
+            if (item.get("status") or "") in hidden:
+                continue
+            if (item.get("type") or "") in hidden:
+                continue
+            visible[item["path"]] = item
+        return visible
+
+    def _raw_edges(
+        self, visible: dict[str, dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        resolved = self.resolved_targets()
+        rows = self.conn.execute(
+            "SELECT src, dst, kind FROM links ORDER BY src, dst, kind"
+        ).fetchall()
+        edges: list[dict[str, Any]] = []
+        for row in rows:
+            if row["src"] not in visible:
+                continue
+            name = normalize_link_name(row["dst"])
+            target = resolved.get(name)
+            if target is None:
+                edges.append(
+                    {
+                        "source": row["src"],
+                        "target": MISSING_PREFIX + name,
+                        "kind": row["kind"],
+                        "label": row["dst"],
+                    }
+                )
+                continue
+            if target not in visible:
+                continue
+            edges.append(
+                {"source": row["src"], "target": target, "kind": row["kind"]}
+            )
+        return edges
+
+    @staticmethod
+    def _merge_edges(edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Collapse parallel edges so a node pair gets a single line.
+
+        Obsidian-style graphs draw one line per pair; the strongest relation
+        wins (part_of > parents > prereq > related > contrast > mention) and
+        the remaining kinds are kept in `kinds` for tooling.
+        """
+        merged: dict[tuple[str, str], dict[str, Any]] = {}
+        for edge in edges:
+            source, target = edge["source"], edge["target"]
+            key = (source, target) if source <= target else (target, source)
+            current = merged.get(key)
+            if current is None:
+                merged[key] = {
+                    "source": source,
+                    "target": target,
+                    "kind": edge["kind"],
+                    "kinds": {edge["kind"]},
+                    "label": edge.get("label"),
+                }
+                continue
+            current["kinds"].add(edge["kind"])
+            if KIND_PRIORITY.get(edge["kind"], 0) > KIND_PRIORITY.get(
+                current["kind"], 0
+            ):
+                current["source"] = source
+                current["target"] = target
+                current["kind"] = edge["kind"]
+                current["label"] = edge.get("label")
+
+        return [
+            {
+                "source": item["source"],
+                "target": item["target"],
+                "kind": item["kind"],
+                "kinds": sorted(
+                    item["kinds"], key=lambda kind: (-KIND_PRIORITY.get(kind, 0), kind)
+                ),
+                "label": item["label"],
+            }
+            for item in merged.values()
+        ]
+
     def stats(self) -> dict[str, int]:
         notes = self.conn.execute("SELECT COUNT(*) AS n FROM notes").fetchone()["n"]
         links = self.conn.execute("SELECT COUNT(*) AS n FROM links").fetchone()["n"]
@@ -271,11 +607,28 @@ def _statements(script: str) -> list[str]:
     return [chunk.strip() for chunk in script.split(";") if chunk.strip()]
 
 
+def _note_names(note: Note) -> set[str]:
+    """All names a wiki-link may use to point at this note."""
+    names: set[str] = set()
+    for candidate in (note.title, Path(note.path).stem, *note.aliases):
+        key = normalize_link_name(candidate)
+        if key:
+            names.add(key)
+    return names
+
+
+def _hidden_note(row: sqlite3.Row | None) -> bool:
+    if row is None:
+        return False
+    return (row["status"] or "") in HIDDEN_STATUSES or (row["type"] or "") == "future"
+
+
 def _row(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
-    if "topic" in data:
-        try:
-            data["topic"] = json.loads(data["topic"] or "[]")
-        except json.JSONDecodeError:
-            data["topic"] = []
+    for key in ("topic", "aliases"):
+        if key in data:
+            try:
+                data[key] = json.loads(data[key] or "[]")
+            except (json.JSONDecodeError, TypeError):
+                data[key] = []
     return data

@@ -86,6 +86,11 @@ class VaultWatcher:
         except Exception:  # pragma: no cover - never kill the server
             log.exception("watcher crashed")
 
+    def _index_note(self, rel: str) -> None:
+        note = self.vault.read(rel)
+        stat = self.vault.resolve(rel).stat()
+        self.index.upsert(note, mtime=stat.st_mtime, size=stat.st_size)
+
     async def _handle(self, changes: set[tuple[Change, str]]) -> None:
         touched: list[dict[str, Any]] = []
         for change, raw_path in changes:
@@ -96,10 +101,9 @@ class VaultWatcher:
                 continue
             if path.exists():
                 try:
-                    note = await asyncio.to_thread(self.vault.read, rel)
-                    await asyncio.to_thread(self.index.upsert, note)
+                    await asyncio.to_thread(self._index_note, rel)
                     touched.append({"path": rel, "change": "modified"})
-                except VaultError:
+                except (VaultError, OSError):
                     log.warning("skipping unreadable note %s", rel)
             else:
                 await asyncio.to_thread(self.index.delete, rel)

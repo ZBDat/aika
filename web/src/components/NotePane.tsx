@@ -3,28 +3,11 @@ import { api, ApiError, errorMessage, type NoteDetail } from "../lib/api";
 
 interface Props {
   path: string;
-  onBack: () => void;
   onDeleted: () => void;
   onAuthLost: () => void;
 }
 
-const KIND_LABELS: Record<string, string> = {
-  part_of: "上下位",
-  prereq: "前置",
-  related: "相关",
-  contrast: "对照",
-  mention: "提及",
-};
-
-const STATUS_LABELS: Record<string, string> = {
-  stub: "空壳",
-  outline: "骨架",
-  complete: "完成",
-  future: "未来",
-  rejected: "已拒绝",
-};
-
-export default function NotePane({ path, onBack, onDeleted, onAuthLost }: Props) {
+export default function NotePane({ path, onDeleted, onAuthLost }: Props) {
   const [note, setNote] = useState<NoteDetail | null>(null);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
@@ -99,43 +82,18 @@ export default function NotePane({ path, onBack, onDeleted, onAuthLost }: Props)
   };
 
   if (error && !note) {
-    return (
-      <section>
-        <div className="toolbar">
-          <button className="ghost" onClick={onBack}>
-            ← 返回
-          </button>
-        </div>
-        <p className="error">{error}</p>
-      </section>
-    );
+    return <p className="error">{error}</p>;
   }
 
-  if (!note) return <p className="muted">加载中…</p>;
-
-  const status = typeof note.meta.status === "string" ? note.meta.status : null;
-  const type = typeof note.meta.type === "string" ? note.meta.type : null;
-  const topics = Array.isArray(note.meta.topic)
-    ? note.meta.topic.map(String)
-    : typeof note.meta.topic === "string"
-      ? [note.meta.topic]
-      : [];
-  const relations = note.links.filter((link) => link.kind !== "mention");
-  const mentions = note.links.filter((link) => link.kind === "mention");
+  if (!note) return <p className="muted small">加载中…</p>;
 
   return (
     <article className="note">
-      <div className="toolbar sticky">
-        <button className="ghost" onClick={onBack}>
-          ← 返回
-        </button>
-        <div className="note-heading">
-          <h2>{note.title}</h2>
-          <span className="path">{note.path}</span>
-        </div>
+      <div className="note-toolbar">
+        <h2>{note.title}</h2>
         <span className="spacer" />
         {saved ? <span className="ok small">已保存</span> : null}
-        {dirty ? <span className="muted small">未保存</span> : null}
+        {dirty && !editing ? <span className="muted small">未保存</span> : null}
         {editing ? (
           <>
             <button
@@ -165,22 +123,6 @@ export default function NotePane({ path, onBack, onDeleted, onAuthLost }: Props)
 
       {error ? <p className="error">{error}</p> : null}
 
-      <div className="meta-row">
-        {status ? (
-          <span className={`chip status-${status}`}>{STATUS_LABELS[status] ?? status}</span>
-        ) : null}
-        {type ? <span className="chip">{type}</span> : null}
-        {typeof note.meta.level === "number" ? (
-          <span className="chip subtle">level {note.meta.level}</span>
-        ) : null}
-        {topics.map((topic) => (
-          <span key={topic} className="chip subtle">
-            {topic}
-          </span>
-        ))}
-        <span className="muted small">更新于 {String(note.meta.updated ?? "—")}</span>
-      </div>
-
       {editing ? (
         <textarea
           className="editor"
@@ -193,42 +135,6 @@ export default function NotePane({ path, onBack, onDeleted, onAuthLost }: Props)
           {note.body.trim() ? note.body : <span className="muted">（正文为空）</span>}
         </div>
       )}
-
-      <aside className="relations">
-        <div>
-          <h3>关系</h3>
-          {relations.length === 0 ? (
-            <p className="muted small">还没有类型化边。</p>
-          ) : (
-            <ul>
-              {relations.map((link) => (
-                <li key={`${link.kind}:${link.dst}`}>
-                  <span className="chip subtle">{KIND_LABELS[link.kind] ?? link.kind}</span>
-                  <span>{link.dst}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <div>
-          <h3>提及</h3>
-          {mentions.length === 0 ? (
-            <p className="muted small">正文里没有 [[链接]]。</p>
-          ) : (
-            <ul>
-              {mentions.map((link) => (
-                <li key={`mention:${link.dst}`}>
-                  <span className="muted">[[{link.dst}]]</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <details className="raw-meta">
-          <summary className="small muted">frontmatter</summary>
-          <pre>{JSON.stringify(note.meta, null, 2)}</pre>
-        </details>
-      </aside>
     </article>
   );
 }

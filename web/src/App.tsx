@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "./lib/api";
 import { useVaultEvents } from "./lib/useVaultEvents";
+import GraphView from "./components/GraphView";
 import Login from "./components/Login";
 import NoteList from "./components/NoteList";
 import NotePane from "./components/NotePane";
 
-type View = { kind: "list" } | { kind: "note"; path: string };
+type View = { kind: "graph" } | { kind: "note"; path: string };
 
 export default function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
-  const [view, setView] = useState<View>({ kind: "list" });
+  const [view, setView] = useState<View>({ kind: "graph" });
   const [refreshKey, setRefreshKey] = useState(0);
 
   const refresh = useCallback(() => setRefreshKey((value) => value + 1), []);
+  const openNote = useCallback((path: string) => setView({ kind: "note", path }), []);
+  const showGraph = useCallback(() => setView({ kind: "graph" }), []);
 
   useEffect(() => {
     api
@@ -25,7 +28,7 @@ export default function App() {
 
   const handleAuthLost = useCallback(() => {
     setAuthenticated(false);
-    setView({ kind: "list" });
+    setView({ kind: "graph" });
   }, []);
 
   const handleLogout = useCallback(async () => {
@@ -35,7 +38,7 @@ export default function App() {
       if (!(error instanceof ApiError)) console.error(error);
     }
     setAuthenticated(false);
-    setView({ kind: "list" });
+    setView({ kind: "graph" });
   }, []);
 
   if (authenticated === null) {
@@ -46,37 +49,44 @@ export default function App() {
     return <Login onSuccess={() => setAuthenticated(true)} />;
   }
 
+  const reading = view.kind === "note";
+
   return (
     <div className="app">
-      <header className="topbar">
-        <button className="brand" onClick={() => setView({ kind: "list" })}>
-          aikg
-        </button>
-        <span className="muted small">输入 topic，长出自己的图</span>
-        <span className="spacer" />
-        <button className="ghost" onClick={handleLogout}>
-          退出
-        </button>
-      </header>
-
-      <main className="content">
-        {view.kind === "list" ? (
+      <main className={reading ? "workspace reading" : "workspace"}>
+        <aside className="sidebar">
           <NoteList
             refreshKey={refreshKey}
-            onOpen={(path) => setView({ kind: "note", path })}
+            selectedPath={reading ? view.path : undefined}
+            onOpen={openNote}
             onAuthLost={handleAuthLost}
           />
-        ) : (
-          <NotePane
-            path={view.path}
-            onBack={() => setView({ kind: "list" })}
-            onDeleted={() => {
-              refresh();
-              setView({ kind: "list" });
-            }}
-            onAuthLost={handleAuthLost}
+          <button className="logout ghost" onClick={handleLogout}>
+            退出
+          </button>
+        </aside>
+
+        <section className="graph-pane">
+          <GraphView
+            focusPath={reading ? view.path : undefined}
+            allowExplore
+            refreshKey={refreshKey}
+            onOpen={openNote}
           />
-        )}
+        </section>
+
+        {reading ? (
+          <section className="note-pane">
+            <NotePane
+              path={view.path}
+              onDeleted={() => {
+                refresh();
+                showGraph();
+              }}
+              onAuthLost={handleAuthLost}
+            />
+          </section>
+        ) : null}
       </main>
     </div>
   );

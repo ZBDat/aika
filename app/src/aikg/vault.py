@@ -20,7 +20,7 @@ import yaml
 LINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(?:\|[^\[\]\n]*)?\]\]")
 FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 UPDATED_RE = re.compile(r"^updated:.*$", re.MULTILINE)
-RELATION_KEYS = ("prereq", "part_of", "related", "contrast")
+RELATION_KEYS = ("prereq", "part_of", "related", "contrast", "parents", "sources")
 IGNORED_DIRS = {".git", ".obsidian", ".trash", "node_modules"}
 
 DEFAULT_FRONTMATTER = {"type": "concept", "status": "stub"}
@@ -77,6 +77,11 @@ def clean_link_target(raw: str) -> str:
         text = inner.group(1)
     text = text.split("|", 1)[0].split("#", 1)[0]
     return text.strip()
+
+
+def normalize_link_name(raw: str) -> str:
+    """Normalize a wiki-link target so it can be matched against note names."""
+    return " ".join(str(raw).split()).casefold()
 
 
 def load_yaml(text: str) -> dict[str, Any]:
@@ -200,6 +205,10 @@ class Note:
         return [item.strip() for item in _as_list(self.meta.get("topic")) if item.strip()]
 
     @property
+    def aliases(self) -> list[str]:
+        return [item.strip() for item in _as_list(self.meta.get("aliases")) if item.strip()]
+
+    @property
     def updated(self) -> str | None:
         value = self.meta.get("updated")
         return str(value) if value is not None else None
@@ -216,6 +225,7 @@ class Note:
             "status": self.status,
             "level": self.level,
             "topic": self.topics,
+            "aliases": self.aliases,
             "updated": self.updated,
         }
 

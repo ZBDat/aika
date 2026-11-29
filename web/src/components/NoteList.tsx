@@ -5,34 +5,29 @@ interface Props {
   refreshKey: number;
   onOpen: (path: string) => void;
   onAuthLost: () => void;
+  selectedPath?: string;
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  stub: "空壳",
-  outline: "骨架",
-  complete: "完成",
-  future: "未来",
-  rejected: "已拒绝",
-};
-
-export default function NoteList({ refreshKey, onOpen, onAuthLost }: Props) {
+export default function NoteList({
+  refreshKey,
+  onOpen,
+  onAuthLost,
+  selectedPath,
+}: Props) {
   const [items, setItems] = useState<NoteSummary[]>([]);
-  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("");
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     api
-      .listNotes({ status: status || undefined, limit: 500 })
+      .listNotes({ limit: 500 })
       .then((result) => {
         if (cancelled) return;
         setItems(result.items);
-        setTotal(result.total);
         setError(null);
       })
       .catch((caught) => {
@@ -46,7 +41,7 @@ export default function NoteList({ refreshKey, onOpen, onAuthLost }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [refreshKey, status, onAuthLost]);
+  }, [refreshKey, onAuthLost]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -59,28 +54,21 @@ export default function NoteList({ refreshKey, onOpen, onAuthLost }: Props) {
   }, [items, query]);
 
   return (
-    <section>
-      <div className="toolbar">
-        <h2>
-          笔记 <span className="muted small">{total}</span>
-        </h2>
-        <span className="spacer" />
+    <section className="side-panel">
+      <div className="side-head">
         <input
           className="search"
-          placeholder="按标题 / 路径 / topic 过滤"
+          placeholder="搜索"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <select value={status} onChange={(event) => setStatus(event.target.value)}>
-          <option value="">全部状态</option>
-          <option value="stub">空壳</option>
-          <option value="outline">骨架</option>
-          <option value="complete">完成</option>
-          <option value="future">未来</option>
-          <option value="rejected">已拒绝</option>
-        </select>
-        <button className="primary" onClick={() => setCreating((value) => !value)}>
-          {creating ? "取消" : "新建"}
+        <button
+          className="primary add"
+          onClick={() => setCreating((value) => !value)}
+          aria-label={creating ? "取消新建" : "新建笔记"}
+          title={creating ? "取消新建" : "新建笔记"}
+        >
+          {creating ? "×" : "+"}
         </button>
       </div>
 
@@ -94,60 +82,24 @@ export default function NoteList({ refreshKey, onOpen, onAuthLost }: Props) {
         />
       ) : null}
 
-      {error ? <p className="error">{error}</p> : null}
+      {error ? <p className="error small">{error}</p> : null}
 
-      {loading ? (
-        <p className="muted">加载中…</p>
-      ) : visible.length === 0 ? (
-        <div className="empty">
-          <p>还没有笔记。</p>
-          <p className="small muted">
-            新建一条，或把 <code>.md</code> 放进 <code>vault/notes/</code>，这里会自动出现。
-          </p>
-        </div>
+      {loading ? null : visible.length === 0 ? (
+        <p className="muted small">没有笔记</p>
       ) : (
-        <table className="notes">
-          <thead>
-            <tr>
-              <th>标题</th>
-              <th>状态</th>
-              <th>类型</th>
-              <th>层级</th>
-              <th>更新</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((item) => (
-              <tr key={item.path} onClick={() => onOpen(item.path)}>
-                <td>
-                  <span className="title">{item.title}</span>
-                  <span className="path">{item.path}</span>
-                  {item.topic.length > 0 ? (
-                    <span className="topics">
-                      {item.topic.map((topic) => (
-                        <span key={topic} className="chip subtle">
-                          {topic}
-                        </span>
-                      ))}
-                    </span>
-                  ) : null}
-                </td>
-                <td>
-                  {item.status ? (
-                    <span className={`chip status-${item.status}`}>
-                      {STATUS_LABELS[item.status] ?? item.status}
-                    </span>
-                  ) : (
-                    <span className="muted">—</span>
-                  )}
-                </td>
-                <td className="muted">{item.type ?? "—"}</td>
-                <td className="muted">{item.level ?? "—"}</td>
-                <td className="muted small">{item.updated ?? "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <ul className="side-list">
+          {visible.map((item) => (
+            <li
+              key={item.path}
+              className={selectedPath === item.path ? "active" : undefined}
+              onClick={() => onOpen(item.path)}
+              title={item.path}
+            >
+              <span className={`dot status-${item.status ?? "stub"}`} />
+              <span className="side-title">{item.title}</span>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );
