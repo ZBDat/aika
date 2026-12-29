@@ -300,12 +300,24 @@ export default function GraphView({
       startDrift(false);
     }
 
-    cy.on("grab", "node", () => {
+    const grabs = new Map<string, { x: number; y: number }>();
+    cy.on("grab", "node", (event: EventObject) => {
+      const node = event.target as NodeSingular;
+      grabs.set(node.id(), { ...node.position() });
       paused = true;
     });
-    cy.on("free", "node", () => {
-      paused = false;
-      rebase();
+    cy.on("free", "node", (event: EventObject) => {
+      const node = event.target as NodeSingular;
+      const from = grabs.get(node.id());
+      grabs.delete(node.id());
+      paused = grabs.size > 0;
+      // A tap also emits grab/free. Only apply the user's displacement,
+      // never the animated offset of this node or its neighbours.
+      const origin = base.get(node.id());
+      if (!from || !origin) return;
+      const to = node.position();
+      origin.x += to.x - from.x;
+      origin.y += to.y - from.y;
     });
     cy.on("tap", "node", (event: EventObject) => {
       const path = event.target.data("path") as string;
@@ -327,9 +339,8 @@ export default function GraphView({
     observer.observe(container);
 
     return () => {
-      positionsRef.current = new Map(
-        cy.nodes().map((node) => [node.id(), { ...node.position() }]),
-      );
+      // Preserve drift centres across refreshes and local graph switches.
+      for (const [id, origin] of base) saved.set(id, { ...origin });
       viewportRef.current = { pan: { ...cy.pan() }, zoom: cy.zoom() };
       observer.disconnect();
       window.clearTimeout(fallback);
