@@ -204,6 +204,112 @@ def test_inbox(client, action):
         assert "缺失" in note["body"]
 
 
+def test_topic_bounds_and_model_contract(client, monkeypatch):
+    from aikg.api import generate
+
+    login(client)
+    data = {"topic": "光学", "depth": 1, "branching": 2}
+
+    def blocked(*args, **kwargs):
+        pytest.fail("unexpected network request")
+
+    monkeypatch.setattr(generate, "urlopen", blocked)
+    assert client.post("/api/topics/suggest", json=data).status_code == 503
+    monkeypatch.setattr(
+        generate, "deepseek", lambda *_: [{"name": "反射"}, {"name": "折射"}]
+    )
+    nodes = client.post("/api/topics/suggest", json=data).json()
+    assert (
+        client.post(
+            "/api/topics", json=data | {"nodes": nodes, "branching": 1}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/topics", json=data | {"nodes": [{"name": "反射", "children": nodes}]}
+        ).status_code
+        == 422
+    )
+    assert client.get("/api/notes").json()["total"] == 0
+    client.put(
+        "/api/notes/notes/ref.md", json={"content": "---\naliases: [反射]\n---\n# 反光"}
+    )
+    result = client.post("/api/topics", json=data | {"nodes": nodes}).json()
+    assert result == {"created": 2, "reused": 1, "path": "_moc/光学.md"}
+    assert len(client.get("/api/graph").json()["nodes"]) == 3
+    assert client.post("/api/topics", json=data | {"nodes": nodes}).status_code == 409
+
+
+def test_extract_offline(client, monkeypatch):
+    from aikg.api import generate
+
+    login(client)
+    note = client.put(
+        "/api/notes/notes/a.md", json={"content": "# 光学\n单色光的折射"}
+    ).json()
+    data = dict(path=note["path"], etag=note["etag"], selection="单色光")
+    client.put(
+        "/api/notes/notes/x.md", json={"content": "---\nstatus: rejected\n---\n# 折射"}
+    )
+    monkeypatch.setattr(generate, "deepseek", lambda *_: [{}])
+    assert client.post("/api/future/extract", json=data).status_code == 502
+    monkeypatch.setattr(
+        generate,
+        "deepseek",
+        lambda *_: [
+            dict(name=n, reason="解释") for n in ["折射", "色散", "光学", "色散"]
+        ],
+    )
+    items = client.post("/api/future/extract", json=data).json()
+    assert len(items) == 1
+    candidate = client.get("/api/notes/" + items[0]["path"]).json()
+    assert candidate["meta"]["span"] == "单色光"
+    assert candidate["meta"]["status"] == "future"
+    assert client.post("/api/future/extract", json=data).json() == []
+
+
+def test_merge_undo_and_graph(client):
+    login(client)
+    a = client.put("/api/notes/a.md", json={"content": "# A"}).json()
+    client.put("/api/notes/b.md", json={"content": "---\naliases: [A]\n---\n# B\n记录"})
+    assert client.get("/api/duplicates?path=a.md").json()[0]["path"] == "b.md"
+
+    def edit(action, **kw):
+        return client.post(
+            "/api/organize",
+            json=dict(path="a.md", target="b.md", etag=a["etag"], action=action, **kw),
+        )
+
+    assert edit("add").status_code == 200
+    a = client.get("/api/notes/a.md").json()
+    assert a["meta"]["related"] == ["[[B]]"]
+    preview = edit("preview").json()
+    assert "记录" in preview["content"]
+    assert edit("merge", target_etag="stale").status_code == 412
+    merged = edit("merge", target_etag=preview["etag"]).json()
+    assert client.get("/api/notes").json()["total"] == 1
+    assert client.post("/api/undo/" + merged["undo"]).status_code == 200
+    assert client.get("/api/notes").json()["total"] == 2
+    client.get("/api/notes/a.md?visit=false")
+    client.get("/api/notes/a.md")
+    client.get("/api/notes/a.md")
+    assert len(client.get("/api/history").json()) == 3
+    nodes = client.get("/api/graph?focus=a.md&depth=1").json()["nodes"]
+    assert len(nodes) == 2 and nodes[0]["heat"] == "hot"
+
+
+def test_topic_cross_level_reuse(client):
+    login(client)
+    nodes = [
+        {"name": "甲", "children": [{"name": "乙"}]},
+        {"name": "乙", "children": [{"name": "甲"}]},
+    ]
+    result = client.post("/api/topics", json={"topic": "示例", "nodes": nodes})
+    assert result.status_code == 422
+    assert client.get("/api/notes").json()["total"] == 0
+
+
 def test_future_workflow(client):
     login(client)
     parent = client.put("/api/notes/notes/root.md", json={"content": "# 起点"}).json()

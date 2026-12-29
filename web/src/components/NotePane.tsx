@@ -1,3 +1,4 @@
+import { Organize } from "./Research";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, errorMessage, type NoteDetail } from "../lib/api";
 
@@ -18,10 +19,10 @@ export default function NotePane({ path, onOpen, onChange, onClose, onDeleted, o
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (visit=false) => {
     setError(null);
     try {
-      const loaded = await api.getNote(path);
+      const loaded = await api.getNote(path,visit);
       setNote(loaded);
       setDraft(loaded.content);
     } catch (caught) {
@@ -36,7 +37,8 @@ export default function NotePane({ path, onOpen, onChange, onClose, onDeleted, o
   useEffect(() => {
     setEditing(false);
     setNote(null);
-    void load();
+    const timer = setTimeout(() => void load(true), 0);
+    return () => clearTimeout(timer);
   }, [load]);
 
   useEffect(() => {
@@ -192,6 +194,7 @@ export default function NotePane({ path, onOpen, onChange, onClose, onDeleted, o
           {note.body.trim() ? note.body : <span className="muted">（正文为空）</span>}
         </div>
       )}
+      {!editing && !future && <Organize note={note} reload={() => {onChange(); void load();}} />}
       {!editing && !future && <nav className="trail">
         {note.evidence.length > 0 && <details open>
           <summary>来源对照 · {note.evidence.length}</summary>

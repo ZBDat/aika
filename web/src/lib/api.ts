@@ -49,6 +49,7 @@ export interface NoteDetail {
 }
 
 export interface GraphNode {
+  heat: string;
   id: string;
   path: string | null;
   label: string;
@@ -107,7 +108,7 @@ export interface ListParams {
   limit?: number;
 }
 
-async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -177,7 +178,7 @@ export const api = {
     return request<NoteListResponse>(`/api/notes${query ? `?${query}` : ""}`);
   },
 
-  getNote: (path: string) => request<NoteDetail>(noteUrl(path)),
+  getNote: (path: string,visit=false) => request<NoteDetail>(noteUrl(path)+"?visit="+visit),
 
   saveNote: (path: string, content: string, etag?: string) =>
     request<SaveResponse>(noteUrl(path), {

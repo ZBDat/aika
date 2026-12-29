@@ -4,6 +4,7 @@ import { useVaultEvents } from "./lib/useVaultEvents";
 import GraphView from "./components/GraphView";
 import Login from "./components/Login";
 import Inbox from "./components/Inbox";
+import { Research } from "./components/Research";
 import NoteList from "./components/NoteList";
 import NotePane from "./components/NotePane";
 
@@ -56,6 +57,7 @@ export default function App() {
     <div className="app">
       <main className={reading ? "workspace reading" : "workspace"}>
         <aside className="sidebar">
+          <Research open={path => {refresh(); openNote(path);}} />
           <Inbox context={reading ? view.path : ""} onChange={refresh} refreshKey={refreshKey} />
           <NoteList
             refreshKey={refreshKey}

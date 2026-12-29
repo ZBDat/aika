@@ -71,12 +71,14 @@ export default function GraphView({
 
   const [data, setData] = useState<GraphResponse | null>(null);
   const [explore, setExplore] = useState(false);
+  const [depth, setDepth] = useState(0);
+  const focus = depth ? focusPath : undefined;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     api
-      .graph({ explore: allowExplore ? explore : undefined })
+      .graph({ explore: allowExplore ? explore : undefined, focus, depth })
       .then((result) => {
         if (cancelled) return;
         setData(result);
@@ -88,7 +90,7 @@ export default function GraphView({
     return () => {
       cancelled = true;
     };
-  }, [explore, allowExplore, refreshKey]);
+  }, [explore, allowExplore, refreshKey, focus, depth]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -103,6 +105,7 @@ export default function GraphView({
           path: node.path ?? "",
           status: node.status ?? "",
           degree: node.degree ?? 0,
+          heat: node.heat,
           missing: node.missing ? "yes" : "no",
         },
       })),
@@ -171,6 +174,14 @@ export default function GraphView({
             color: colors.missing,
             "font-size": 10,
           },
+        },
+        {
+          selector: 'node[heat="hot"]',
+          style: { "border-width": 4, "font-weight": "bold" },
+        },
+        {
+          selector: 'node[heat="old"]',
+          style: { opacity: 0.5 },
         },
         {
           selector: "node.focused",
@@ -362,6 +373,9 @@ export default function GraphView({
     <div className="graph">
       {allowExplore ? (
         <div className="graph-actions">
+          {focusPath && <select aria-label="图谱范围" value={depth} onChange={e => setDepth(Number(e.target.value))}>
+            <option value={0}>全库</option><option value={1}>一跳</option><option value={2}>两跳</option>
+          </select>}
           <button
             className={explore ? "primary" : "ghost"}
             onClick={() => setExplore((value) => !value)}

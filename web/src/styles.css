@@ -781,6 +781,15 @@ button.ghost.active {
 }
 .inbox small { color: var(--muted); }
 
+.research details[open] { display: grid; gap: .5rem; grid-template-columns: minmax(0,1fr); }
+.research summary { cursor: pointer; font-size: .88rem; padding: .4rem 0; }
+.research pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 35vh; overflow: auto; }
+.research select, .research input, .graph-actions select {
+  background: var(--surface); color: inherit; border: 1px solid var(--border);
+  padding: .45rem; border-radius: .4rem; min-width: 0;
+}
+.sidebar .research { max-height: 38vh; }
+
 .sidebar .trail { max-height: 40%; flex-shrink: 0; }
 .trail summary { cursor: pointer; padding: .4rem 0; }
 .trail button { display: block; width: 100%; text-align: left; margin: .2rem 0; overflow-wrap: anywhere; }

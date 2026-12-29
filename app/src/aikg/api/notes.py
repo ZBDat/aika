@@ -54,6 +54,7 @@ def list_notes(
 def get_note(
     path: str,
     response: Response,
+    visit: bool = True,
     vault: Vault = Depends(get_vault),
     index: Index = Depends(get_index),
 ) -> dict[str, object]:
@@ -87,7 +88,7 @@ def get_note(
                     excerpt=ref.body[:350],
                 )
             )
-    if note.status not in ("future", "rejected") and note.note_type != "future":
+    if visit and note.status not in ("future", "rejected") and note.note_type != "future":
         index.record_access(note.path)
     response.headers["ETag"] = f'"{note.etag}"'
     return {
