@@ -310,6 +310,65 @@ def test_topic_cross_level_reuse(client):
     assert client.get("/api/notes").json()["total"] == 0
 
 
+def test_atlas_filters_and_paths(client):
+    assert client.get("/api/atlas").status_code == 401
+    login(client)
+    for path, content in {
+        "a": "---\naliases: [甲]\n---\n# A\n看 [[B|乙]] 与 [[断链]]",
+        "b": "# B\n[[C]]",
+        "c": "# C\n[[D]]",
+        "d": "# D",
+        "hidden": "---\nstatus: rejected\n---\n# X\n[[A]] [[D]]",
+        "idea": "---\nstatus: future\n---\n# Y\n[[A]] [[D]]",
+        "z": "# Z",
+    }.items():
+        assert client.put(f"/api/notes/{path}.md", json={"content": content}).is_success
+    response = client.get("/api/atlas").json()
+    assert not response["ai"]
+    assert len(response["items"]) == 5
+    assert response["links"]["甲"] == "a.md"
+    assert "x" not in response["links"] and "y" not in response["links"]
+    assert response["items"][0]["excerpt"] == "看 乙 与 断链"
+
+    def route(start, **params):
+        return client.get("/api/atlas/route", params={"start": start, **params})
+
+    steps = route("d.md", end="a.md").json()
+    assert [s["title"] for s in steps] == ["D", "C", "B", "A"]
+    assert steps[1]["via"] == "被提及于"
+    assert route("a.md", end="z.md").json() == []
+    assert route("a.md", end="hidden.md").status_code == 404
+    assert route("a.md").json()[-1]["path"] == "d.md"
+    assert client.get("/api/history").json() == []
+    client.get("/api/notes/d.md")
+    assert route("a.md").json()[-1]["path"] == "c.md"
+    for name in ("a", "甲"):
+        assert (
+            client.put(
+                f"/api/notes/{name}.md",
+                headers={"If-None-Match": "*"},
+                json={"content": "# overwrite"},
+            ).status_code
+            == 409
+        )
+    assert client.get("/api/notes/a.md").json()["title"] == "A"
+
+
+def test_optional_example(client):
+    assert client.post("/api/atlas/example").status_code == 401
+    login(client)
+    assert client.get("/api/atlas").json()["items"] == []
+    root = client.post("/api/atlas/example").json()["path"]
+    assert len(client.get("/api/atlas").json()["items"]) == 9
+    graph = client.get("/api/graph?explore=true").json()
+    assert len(graph["nodes"]) == 11
+    assert not any(node["missing"] for node in graph["nodes"])
+    arc = client.get("/api/notes/notes/rainbow-3.md").json()
+    assert arc["pending"]["完整的圆虹"] == "notes/rainbow-idea-0.md"
+    assert client.get("/api/atlas/route", params={"start": root}).json()
+    assert client.post("/api/atlas/example").status_code == 409
+
+
 def test_future_workflow(client):
     login(client)
     parent = client.put("/api/notes/notes/root.md", json={"content": "# 起点"}).json()

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { resolve, useLibrary } from "../lib/atlas";
 import {
   api,
   request,
@@ -43,9 +44,49 @@ export function Research({ open }: { open: (path: string) => void }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [history, setHistory] = useState<
-    { path: string; title: string; opened_at: string }[]
-  >([]);
+  const { ai, links } = useLibrary();
+  const [review, setReview] = useState<Branch[] | null>(null);
+  const [omitted, setOmitted] = useState<string[]>([]);
+  const selected = (nodes: Branch[], prefix = ""): Branch[] =>
+    nodes.flatMap((n, i) => {
+      const key = prefix + "." + i;
+      return omitted.includes(key)
+        ? []
+        : [{ name: n.name, children: selected(n.children, key) }];
+    });
+  const tree = (nodes: Branch[], prefix = ""): React.ReactNode =>
+    nodes.map((n, i) => {
+      const key = prefix + "." + i;
+      const checked = !omitted.includes(key);
+      return (
+        <div className="branch" key={key}>
+          <label>
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={() =>
+                setOmitted((prev) =>
+                  checked ? [...prev, key] : prev.filter((v) => v !== key),
+                )
+              }
+            />
+            <span>
+              {n.name} {resolve(links, n.name) && <small>复用</small>}
+            </span>
+          </label>
+          {checked && tree(n.children, key)}
+        </div>
+      );
+    });
+  function preview() {
+    try {
+      setReview(parse(text));
+      setOmitted([]);
+      setMessage("");
+    } catch (e) {
+      setMessage(errorMessage(e));
+    }
+  }
   async function generate(suggest: boolean) {
     setBusy(true);
     setMessage("");
@@ -54,13 +95,19 @@ export function Research({ open }: { open: (path: string) => void }) {
       if (suggest) {
         const result = await post<Branch[]>("topics/suggest", params);
         setText(outline(result));
+        setOmitted([]);
+        setReview(result);
       } else {
         const result = await post<{
           path: string;
           created: number;
           reused: number;
-        }>("topics", { ...params, nodes: parse(text) });
+        }>("topics", {
+          ...params,
+          nodes: review ? selected(review) : parse(text),
+        });
         setMessage("新建 " + result.created + " · 复用 " + result.reused);
+        setReview(null);
         setText("");
         setTopic("");
         setScope("");
@@ -74,75 +121,77 @@ export function Research({ open }: { open: (path: string) => void }) {
   }
   return (
     <section className="inbox research">
-      <details
-        onToggle={(e) => {
-          if (e.currentTarget.open)
-            request<typeof history>("/api/history")
-              .then(setHistory)
-              .catch((e) => setMessage(errorMessage(e)));
-        }}
-      >
-        <summary>阅读轨迹</summary>
-        {!history.length && <small>暂无记录</small>}
-        {history.map((n, i) => (
-          <button key={i} onClick={() => open(n.path)}>
-            {n.title} ·{" "}
-            {new Date(n.opened_at.replace(" ", "T") + "Z").toLocaleString()}
+      {review ? (
+        <>
+          <strong>{topic}</strong>
+          <div className="tree">{tree(review)}</div>
+          <button disabled={busy} onClick={() => setReview(null)}>
+            返回编辑大纲
           </button>
-        ))}
-      </details>
-      <details>
-        <summary>创建主题骨架</summary>
-        <input
-          placeholder="主题"
-          value={topic}
-          onChange={(e) => setTopic(e.target.value)}
-        />
-        <input
-          placeholder="范围说明"
-          value={scope}
-          onChange={(e) => setScope(e.target.value)}
-        />
-        <label>
-          层数
+        </>
+      ) : (
+        <>
           <input
-            type="number"
-            min={1}
-            max={5}
-            value={depth}
-            onChange={(e) => setDepth(+e.target.value)}
+            placeholder="主题"
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
           />
-        </label>
-        <label>
-          每节点最多分支
           <input
-            type="number"
-            min={1}
-            max={10}
-            value={branching}
-            onChange={(e) => setBranching(+e.target.value)}
+            placeholder="范围说明"
+            value={scope}
+            onChange={(e) => setScope(e.target.value)}
           />
-        </label>
-        <button
-          disabled={busy || !topic.trim()}
-          onClick={() => void generate(true)}
-        >
-          用 DeepSeek 拟大纲
-        </button>
-        <textarea
-          rows={6}
-          placeholder="每行一个节点，子节点缩进两个空格"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-        />
-        <button
-          className="primary"
-          disabled={busy || !topic.trim() || !text.trim()}
-          onClick={() => void generate(false)}
-        >
-          按大纲创建
-        </button>
-      </details>
+          <label>
+            层数
+            <input
+              type="number"
+              min={1}
+              max={5}
+              value={depth}
+              onChange={(e) => setDepth(+e.target.value)}
+            />
+          </label>
+          <label>
+            每节点最多分支
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={branching}
+              onChange={(e) => setBranching(+e.target.value)}
+            />
+          </label>
+          {ai && (
+            <button
+              disabled={busy || !topic.trim()}
+              onClick={() => void generate(true)}
+            >
+              用 DeepSeek 拟大纲
+            </button>
+          )}
+          <textarea
+            rows={6}
+            placeholder={
+              "每行一个节点，子节点缩进两个空格\n例如：\n反射\n  镜面反射"
+            }
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+        </>
+      )}
+      <button
+        className="primary"
+        disabled={
+          busy ||
+          !topic.trim() ||
+          (!review && !text.trim()) ||
+          (!!review && !selected(review).length)
+        }
+        onClick={() => (review ? void generate(false) : preview())}
+      >
+        {review ? "按大纲创建" : "预览并剪枝"}
+      </button>
+
       {message && <small role="status">{message}</small>}
     </section>
   );
@@ -164,6 +213,7 @@ export function Organize({
   note: NoteDetail;
   reload: () => void;
 }) {
+  const { ai } = useLibrary();
   const [kind, setKind] = useState("related");
   const [query, setQuery] = useState("");
   const [options, setOptions] = useState<Candidate[]>([]);
@@ -251,13 +301,15 @@ export function Organize({
   return (
     <div className="research">
       <div className="note-toolbar">
-        <button
-          disabled={busy}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => run("extract")}
-        >
-          DeepSeek 提取选区
-        </button>
+        {ai && (
+          <button
+            disabled={busy}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => run("extract")}
+          >
+            DeepSeek 提取选区
+          </button>
+        )}
         {!!created.length && (
           <button disabled={busy} onClick={() => run("reject")}>
             拒绝本批

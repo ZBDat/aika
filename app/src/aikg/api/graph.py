@@ -5,8 +5,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 
 from ..auth import require_session
-from ..index import Index
 from ..config import Settings
+from ..index import Index
 from .deps import get_index, get_settings
 
 router = APIRouter(
@@ -20,10 +20,11 @@ def get_graph(
     depth: int = Query(default=2, ge=0, le=6),
     explore: bool = Query(default=False, description="Include future nodes"),
     limit: int = Query(default=300, ge=1, le=2000),
+    pin: list[str] | None = Query(default=None),
     index: Index = Depends(get_index),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, object]:
-    graph = index.graph(focus=focus, depth=depth, explore=explore, limit=limit)
+    graph = index.graph(focus=focus, depth=depth, explore=explore, limit=limit, pin=pin)
     heat = dict(
         index.conn.execute(
             """

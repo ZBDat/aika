@@ -394,7 +394,9 @@ class Index:
             if item["status"] == "complete" and kind != "contrast":
                 continue
             reason = labels.get(kind, kind)
-            if src != path and kind == "prereq":
+            if kind == "part_of":
+                reason = "回到上层概念" if src == path else "深入一个分支"
+            elif src != path and kind == "prereq":
                 reason = "以当前笔记为前置知识"
             elif src != path and kind in ("sources", "mention"):
                 reason = "引用了当前笔记"
@@ -475,6 +477,7 @@ class Index:
         depth: int = 2,
         explore: bool = False,
         limit: int = 300,
+        pin: list[str] | None = None,
     ) -> dict[str, Any]:
         """Subgraph around `focus` (or whole vault when focus is None)."""
         max_nodes = max(1, min(int(limit), 2000))
@@ -545,6 +548,17 @@ class Index:
                 ),
             )
             truncated = len(ranked) > max_nodes
+            if truncated and pin:
+                # Reserve the requested path and its immediate context in large vaults.
+                required = {path for path in pin if path in visible}
+                nearby = set()
+                for edge in merged_edges:
+                    a, b = edge["source"], edge["target"]
+                    if a in required:
+                        nearby.add(b)
+                    if b in required:
+                        nearby.add(a)
+                ranked.sort(key=lambda path: (path not in required, path not in nearby))
             order = ranked[:max_nodes]
             selected = set(order)
 

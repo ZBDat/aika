@@ -1,3 +1,4 @@
+import { Mark } from "./NoteList";
 import { useState } from "react";
 import { api, errorMessage } from "../lib/api";
 
@@ -29,14 +30,15 @@ export default function Login({ onSuccess }: Props) {
   return (
     <div className="center">
       <form className="login-card" onSubmit={submit}>
-        <h1>aikg</h1>
-        <p className="muted small">个人知识图谱 · 局域网访问</p>
+        <Mark />
+        <h1>Aika</h1>
+        <p className="muted small">个人知识星图</p>
         <label className="field">
           <span>密码</span>
           <input
             type="password"
-            autoFocus
             autoComplete="current-password"
+            autoFocus
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />

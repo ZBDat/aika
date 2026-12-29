@@ -60,6 +60,14 @@ def get_note(
 ) -> dict[str, object]:
     note = vault.read(path)
     targets = index.resolved_targets()
+    pending = {}
+    for dst, kind in note.links:
+        key = normalize_link_name(dst)
+        if kind != "mention" or key not in targets:
+            continue
+        item = index.get(targets[key])
+        if item and item["status"] in ("future", "rejected"):
+            pending[key] = item["path"] if item["status"] == "future" else None
     backlinks = index.backlinks(note.path)
     sources = {
         targets.get(normalize_link_name(dst))
@@ -88,7 +96,11 @@ def get_note(
                     excerpt=ref.body[:350],
                 )
             )
-    if visit and note.status not in ("future", "rejected") and note.note_type != "future":
+    if (
+        visit
+        and note.status not in ("future", "rejected")
+        and note.note_type != "future"
+    ):
         index.record_access(note.path)
     response.headers["ETag"] = f'"{note.etag}"'
     return {
@@ -99,6 +111,7 @@ def get_note(
         "etag": note.etag,
         "title": note.title,
         "links": [{"dst": dst, "kind": kind} for dst, kind in note.links],
+        "pending": pending,
         "backlinks": backlinks,
         "evidence": evidence,
         "unlinked_mentions": index.unlinked_mentions(note.path),
@@ -127,6 +140,12 @@ async def write_note(
     else:
         content = (await request.body()).decode("utf-8")
 
+    if request.headers.get("if-none-match") == "*":
+        if vault.resolve(path).exists():
+            raise HTTPException(409, "此路径已有笔记，请换一个名称或路径")
+        title = path.rsplit("/", 1)[-1][:-3]
+        if normalize_link_name(title) in index.resolved_targets():
+            raise HTTPException(409, "此名称已有笔记、别名或候选记录")
     note, created = vault.write(path, content, if_match=if_match)
     stat = vault.resolve(path).stat()
     index.upsert(note, mtime=stat.st_mtime, size=stat.st_size)
