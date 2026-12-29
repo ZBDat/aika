@@ -43,6 +43,7 @@ export interface NoteDetail {
   title: string;
   links: NoteLink[];
   backlinks: Backlink[];
+  evidence: {path:string; title:string; source?:string; location?:string; excerpt:string}[];
   guidance: Suggestion[];
   unlinked_mentions: Pick<Backlink,"path"|"title">[];
 }
@@ -130,7 +131,29 @@ function noteUrl(path: string): string {
   return "/api/notes/" + path.split("/").map(encodeURIComponent).join("/");
 }
 
+export interface Capture {
+  text: string;
+  context: string;
+  source: string;
+  location: string;
+}
+
+export interface Entry extends Capture {
+  path: string;
+  etag: string;
+  created: string;
+}
+
 export const api = {
+  gaps: () => request<{items: NoteSummary[]}>("/api/views/gaps"),
+  inbox: () => request<Entry[]>("/api/inbox"),
+  capture: (data: Capture) => request<Entry>("/api/inbox", {
+    method: "POST", body: JSON.stringify(data),
+  }),
+  file: ({path, etag}: Entry, action: string, title: string, target: string) =>
+    request<{path: string | null}>("/api/inbox/file", {
+      method: "POST", body: JSON.stringify({path, etag, action, title, target}),
+    }),
   recent: () => request<{items:NoteSummary[]; suggestions:Suggestion[]}>("/api/views/continue"),
   search: (q:string) => request<{items:NoteSummary[]}>("/api/search?q="+encodeURIComponent(q)),
   change: (note: {path:string;etag:string},action:string,name="",reason="") =>

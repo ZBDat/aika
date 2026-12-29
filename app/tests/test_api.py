@@ -163,6 +163,47 @@ def test_navigation_and_search(client):
         assert [n["title"] for n in hits] == titles
 
 
+@pytest.mark.parametrize("action", ["append", "create", "source", "discard"])
+def test_inbox(client, action):
+    assert client.get("/api/inbox").status_code == 401
+    login(client)
+    path = "notes/topic.md"
+    client.put("/api/notes/" + path, json={"content": "# 主题\n[[缺失]]"})
+    entry = client.post(
+        "/api/inbox",
+        json={"context": path, "text": "摘录正文", "source": "文献", "location": "p.9"},
+    ).json()
+    assert client.get("/api/inbox").json() == [entry]
+    client.app.state.index.rebuild(client.app.state.vault)
+    assert client.get("/api/search?q=摘录正文").json()["items"] == []
+    gaps = client.get("/api/views/gaps").json()["items"]
+    assert len(gaps) == 1 and "缺失" in gaps[0]["snippet"]
+    payload = dict(
+        path=entry["path"], etag=entry["etag"], action=action, title="记录", target=path
+    )
+    assert (
+        client.post("/api/inbox/file", json=payload | {"etag": "old"}).status_code
+        == 412
+    )
+    if action == "create":
+        assert (
+            client.post("/api/inbox/file", json=payload | {"title": "主题"}).status_code
+            == 409
+        )
+    result = client.post("/api/inbox/file", json=payload).json()
+    assert not client.get("/api/inbox").json()
+    if action == "discard":
+        assert result["path"] is None
+        return
+    note = client.get("/api/notes/" + result["path"]).json()
+    assert "摘录正文" in note["body"] and "p.9" in note["body"]
+    if action == "source":
+        evidence = client.get("/api/notes/" + path).json()["evidence"]
+        assert evidence[0]["location"] == "p.9"
+    if action == "append":
+        assert "缺失" in note["body"]
+
+
 def test_future_workflow(client):
     login(client)
     parent = client.put("/api/notes/notes/root.md", json={"content": "# 起点"}).json()

@@ -3,6 +3,7 @@ import { api, ApiError } from "./lib/api";
 import { useVaultEvents } from "./lib/useVaultEvents";
 import GraphView from "./components/GraphView";
 import Login from "./components/Login";
+import Inbox from "./components/Inbox";
 import NoteList from "./components/NoteList";
 import NotePane from "./components/NotePane";
 
@@ -55,6 +56,7 @@ export default function App() {
     <div className="app">
       <main className={reading ? "workspace reading" : "workspace"}>
         <aside className="sidebar">
+          <Inbox context={reading ? view.path : ""} onChange={refresh} refreshKey={refreshKey} />
           <NoteList
             refreshKey={refreshKey}
             selectedPath={reading ? view.path : undefined}

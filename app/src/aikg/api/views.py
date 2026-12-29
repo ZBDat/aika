@@ -14,6 +14,11 @@ from .deps import get_index, get_vault
 views_router = APIRouter(prefix="/api", dependencies=[Depends(require_session)])
 
 
+@views_router.get("/views/gaps")
+def gaps(index: Index = Depends(get_index)):
+    return {"items": index.gaps()}
+
+
 @views_router.get("/views/continue")
 def recent(index: Index = Depends(get_index)):
     items = index.recent_access(5)

@@ -1,15 +1,26 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from ..auth import require_session
 from ..index import Index
-from ..vault import Vault
+from ..vault import Vault, VaultError, normalize_link_name
 from .deps import get_index, get_vault
 
-router = APIRouter(prefix="/api/notes", tags=["notes"], dependencies=[Depends(require_session)])
+router = APIRouter(
+    prefix="/api/notes", tags=["notes"], dependencies=[Depends(require_session)]
+)
 
 
 class NoteWrite(BaseModel):
@@ -21,7 +32,9 @@ def list_notes(
     type: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
     topic: str | None = Query(default=None),
-    include_hidden: bool = Query(default=False, description="Include future/rejected notes"),
+    include_hidden: bool = Query(
+        default=False, description="Include future/rejected notes"
+    ),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     index: Index = Depends(get_index),
@@ -45,7 +58,36 @@ def get_note(
     index: Index = Depends(get_index),
 ) -> dict[str, object]:
     note = vault.read(path)
-    if note.status not in ("future","rejected") and note.note_type != "future":
+    targets = index.resolved_targets()
+    backlinks = index.backlinks(note.path)
+    sources = {
+        targets.get(normalize_link_name(dst))
+        for dst, kind in note.links
+        if kind == "sources"
+    }
+    sources.update(link["path"] for link in backlinks if "related" in link["kinds"])
+    evidence = []
+    for source in sorted(filter(None, sources)):
+        item = index.get(source)
+        if (
+            item
+            and item["type"] == "source"
+            and item["status"] not in ("future", "rejected")
+        ):
+            try:
+                ref = vault.read(source)
+            except VaultError:
+                continue
+            evidence.append(
+                dict(
+                    path=source,
+                    title=ref.title,
+                    source=ref.meta.get("source"),
+                    location=ref.meta.get("location"),
+                    excerpt=ref.body[:350],
+                )
+            )
+    if note.status not in ("future", "rejected") and note.note_type != "future":
         index.record_access(note.path)
     response.headers["ETag"] = f'"{note.etag}"'
     return {
@@ -56,7 +98,8 @@ def get_note(
         "etag": note.etag,
         "title": note.title,
         "links": [{"dst": dst, "kind": kind} for dst, kind in note.links],
-        "backlinks": index.backlinks(note.path),
+        "backlinks": backlinks,
+        "evidence": evidence,
         "unlinked_mentions": index.unlinked_mentions(note.path),
         "guidance": index.guidance(note.path),
     }
@@ -76,7 +119,9 @@ async def write_note(
         try:
             payload = NoteWrite.model_validate(await request.json())
         except ValueError as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"请求体无效：{exc}")
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, f"请求体无效：{exc}"
+            )
         content = payload.content
     else:
         content = (await request.body()).decode("utf-8")

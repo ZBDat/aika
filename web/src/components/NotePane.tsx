@@ -47,6 +47,16 @@ export default function NotePane({ path, onOpen, onChange, onClose, onDeleted, o
 
   const dirty = note !== null && draft !== note.content;
 
+  useEffect(() => {
+    const update = (event: Event) => {
+      if (!editing) void load();
+      else if ((event as CustomEvent).detail === "append")
+        setError("已有摘录并入，当前草稿已保留。请复制草稿并刷新后再编辑。");
+    };
+    window.addEventListener("inbox-filed", update);
+    return () => window.removeEventListener("inbox-filed", update);
+  }, [editing, load]);
+
   const save = async () => {
     if (!note) return;
     setBusy(true);
@@ -183,6 +193,13 @@ export default function NotePane({ path, onOpen, onChange, onClose, onDeleted, o
         </div>
       )}
       {!editing && !future && <nav className="trail">
+        {note.evidence.length > 0 && <details open>
+          <summary>来源对照 · {note.evidence.length}</summary>
+          {note.evidence.map(ref => <button key={ref.path} onClick={() => onOpen(ref.path)}>
+            {ref.title}<small>{[ref.source, ref.location].filter(Boolean).join(" · ")}</small>
+            <span style={{whiteSpace:"pre-wrap"}}>{ref.excerpt}</span>
+          </button>)}
+        </details>}
         {note.guidance.length > 0 && <strong>可继续</strong>}
         {note.guidance.map(item => <button key={item.path} onClick={() => onOpen(item.path)}>
           {item.title}<small>{item.reason}{item.status === "future" && " · 未来节点"}</small>

@@ -148,6 +148,9 @@ class Index:
     def upsert(
         self, note: Note, mtime: float | None = None, size: int | None = None
     ) -> None:
+        if note.path.startswith("_inbox/") and note.note_type == "capture":
+            self.delete(note.path)
+            return
         conn = self.conn
         with self._lock, conn:
             conn.execute("DELETE FROM notes WHERE path = ?", (note.path,))
@@ -702,6 +705,29 @@ class Index:
             }
             for item in merged.values()
         ]
+
+    def gaps(self):
+        visible = self._visible_notes(False)
+        connected = set()
+        missing = {}
+        for edge in self._raw_edges(visible):
+            src, dst = edge["source"], edge["target"]
+            if dst.startswith(MISSING_PREFIX):
+                missing.setdefault(src, set()).add(edge["label"])
+            elif src != dst:
+                connected.update((src, dst))
+        items = []
+        for path, note in visible.items():
+            reasons = []
+            if path not in connected:
+                reasons.append("孤立笔记")
+            if note["status"] == "stub":
+                reasons.append("骨架")
+            if path in missing:
+                reasons.append("未建链接：" + "、".join(sorted(missing[path])))
+            if reasons:
+                items.append(note | {"snippet": " · ".join(reasons)})
+        return sorted(items, key=lambda n: n["title"])
 
     def stats(self) -> dict[str, int]:
         notes = self.conn.execute("SELECT COUNT(*) AS n FROM notes").fetchone()["n"]

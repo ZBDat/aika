@@ -19,6 +19,7 @@ export default function NoteList({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [gaps, setGaps] = useState(false);
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -29,7 +30,7 @@ export default function NoteList({
         api.recent().then(data => { if (!cancelled) setRecent(data); })
           .catch(e => { if (!cancelled) setError(errorMessage(e)); });
       }
-      (query.trim() ? api.search(query.trim()) : api.listNotes({limit:500}))
+      (gaps ? api.gaps() : query.trim() ? api.search(query.trim()) : api.listNotes({limit:500}))
       .then((result) => {
         if (cancelled) return;
         setItems(result.items);
@@ -48,7 +49,7 @@ export default function NoteList({
       clearTimeout(timer);
       cancelled = true;
     };
-  }, [refreshKey, onAuthLost, query, selectedPath]);
+  }, [refreshKey, onAuthLost, query, selectedPath, gaps]);
 
   return (
     <section className="side-panel">
@@ -57,7 +58,7 @@ export default function NoteList({
           className="search"
           placeholder="标题、别名或正文"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => { setGaps(false); setQuery(event.target.value); }}
         />
         <button
           className="primary add"
@@ -69,6 +70,9 @@ export default function NoteList({
         </button>
       </div>
 
+      <button className="ghost" aria-pressed={gaps} onClick={() => { setQuery(""); setGaps(!gaps); }}>
+        {gaps ? "返回全部笔记" : "查看知识缺口"}
+      </button>
       {creating ? (
         <CreateNote
           onCancel={() => setCreating(false)}
@@ -81,7 +85,7 @@ export default function NoteList({
 
       {error ? <p className="error small">{error}</p> : null}
 
-      {!selectedPath && !query.trim() && recent?.items.length ? (
+      {!gaps && !selectedPath && !query.trim() && recent?.items.length ? (
         <details className="trail" open>
           <summary>接着上次读</summary>
           <button onClick={() => onOpen(recent.items[0].path)}>{recent.items[0].title}</button>

@@ -19,6 +19,7 @@ from .api import admin as admin_api
 from .api import auth as auth_api
 from .api import events as events_api
 from .api import graph as graph_api
+from .api import inbox
 from .api import notes as notes_api
 from .api import views_router
 from .auth import LoginThrottle
@@ -114,6 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(notes_api.router)
     app.include_router(views_router)
     app.include_router(graph_api.router)
+    app.include_router(inbox.router)
     app.include_router(admin_api.router)
     app.include_router(events_api.router)
 
