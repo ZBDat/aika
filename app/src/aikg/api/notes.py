@@ -45,6 +45,7 @@ def get_note(
     index: Index = Depends(get_index),
 ) -> dict[str, object]:
     note = vault.read(path)
+    index.record_access(note.path)
     response.headers["ETag"] = f'"{note.etag}"'
     return {
         "path": note.path,
@@ -55,6 +56,8 @@ def get_note(
         "title": note.title,
         "links": [{"dst": dst, "kind": kind} for dst, kind in note.links],
         "backlinks": index.backlinks(note.path),
+        "unlinked_mentions": index.unlinked_mentions(note.path),
+        "guidance": index.guidance(note.path),
     }
 
 

@@ -296,6 +296,58 @@ class Index:
         ).fetchall()
         return [_row(row) for row in rows]
 
+    def record_access(self, path: str) -> None:
+        with self._lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO access(path, opened_at) VALUES (?, datetime('now'))",
+                (path,),
+            )
+
+    def recent_access(self, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """SELECT n.path, n.title, n.type, n.status, n.level, n.topic,
+                      n.aliases, n.updated, MAX(a.opened_at) AS last_access,
+                      COUNT(*) AS open_count
+               FROM access a JOIN notes n ON n.path = a.path
+               WHERE COALESCE(n.status, '') NOT IN ('future', 'rejected')
+               GROUP BY n.path ORDER BY last_access DESC LIMIT ?""",
+            (max(1, min(limit, 100)),),
+        ).fetchall()
+        return [_row(row) | {"last_access": row["last_access"], "open_count": row["open_count"]} for row in rows]
+
+    def unlinked_mentions(self, path: str) -> list[dict[str, Any]]:
+        target = self.get(path)
+        if not target:
+            return []
+        names = {target["title"], *target.get("aliases", [])}
+        linked = {item["path"] for item in self.backlinks(path)}
+        found: list[dict[str, Any]] = []
+        for item, in_note in ((self.get(p), p) for p in self._all_paths()):
+            if not item or in_note == path or in_note in linked:
+                continue
+            note = self.conn.execute("SELECT body FROM notes_fts WHERE path = ?", (in_note,)).fetchone()
+            body = note["body"] if note else ""
+            if any(name and name.casefold() in body.casefold() for name in names):
+                found.append({"path": in_note, "title": item["title"]})
+        return found
+
+    def guidance(self, path: str, limit: int = 5) -> list[dict[str, Any]]:
+        current = self.get(path)
+        if not current:
+            return []
+        opened = {row["path"] for row in self.conn.execute("SELECT DISTINCT path FROM access")}
+        candidates: dict[str, dict[str, Any]] = {}
+        for row in self.conn.execute("SELECT src, dst, kind FROM links WHERE src = ? OR dst = ?", (path, path)):
+            other = row["dst"] if row["src"] == path else row["src"]
+            target = self.resolved_targets().get(normalize_link_name(other), other)
+            item = self.get(target)
+            if item and target != path and target not in opened and item["status"] not in HIDDEN_STATUSES:
+                candidates[target] = {"path": target, "title": item["title"], "kind": row["kind"], "reason": f"因为当前笔记与“{item['title']}”存在 {row['kind']} 关系"}
+        return sorted(candidates.values(), key=lambda x: (KIND_PRIORITY.get(x["kind"], 0) * -1, x["title"]))[:limit]
+
+    def _all_paths(self) -> list[str]:
+        return [row["path"] for row in self.conn.execute("SELECT path FROM notes")]
+
     # -- graph -------------------------------------------------------------
 
     def resolved_targets(self) -> dict[str, str]:
