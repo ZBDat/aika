@@ -45,7 +45,8 @@ def get_note(
     index: Index = Depends(get_index),
 ) -> dict[str, object]:
     note = vault.read(path)
-    index.record_access(note.path)
+    if note.status not in ("future","rejected") and note.note_type != "future":
+        index.record_access(note.path)
     response.headers["ETag"] = f'"{note.etag}"'
     return {
         "path": note.path,

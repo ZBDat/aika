@@ -78,6 +78,10 @@ export default function App() {
         {reading ? (
           <section className="note-pane">
             <NotePane
+              key={view.path}
+              onClose={showGraph}
+              onOpen={openNote}
+              onChange={refresh}
               path={view.path}
               onDeleted={() => {
                 refresh();

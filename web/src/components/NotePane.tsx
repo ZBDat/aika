@@ -3,11 +3,14 @@ import { api, ApiError, errorMessage, type NoteDetail } from "../lib/api";
 
 interface Props {
   path: string;
+  onOpen: (path:string) => void;
+  onChange: () => void;
+  onClose: () => void;
   onDeleted: () => void;
   onAuthLost: () => void;
 }
 
-export default function NotePane({ path, onDeleted, onAuthLost }: Props) {
+export default function NotePane({ path, onOpen, onChange, onClose, onDeleted, onAuthLost }: Props) {
   const [note, setNote] = useState<NoteDetail | null>(null);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(false);
@@ -54,6 +57,7 @@ export default function NotePane({ path, onDeleted, onAuthLost }: Props) {
       setNote(fresh);
       setDraft(fresh.content);
       setEditing(false);
+      onChange();
       setSaved(true);
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 412) {
@@ -87,6 +91,33 @@ export default function NotePane({ path, onDeleted, onAuthLost }: Props) {
 
   if (!note) return <p className="muted small">加载中…</p>;
 
+  const future = note.meta.status === "future";
+  const change = async (action:string) => {
+    const name = action === "create" ? window.prompt("未来节点名称",window.getSelection()?.toString().trim() || "") : "";
+    if (name === null || (action === "create" && !name.trim())) return;
+    const reason = action === "create" ? window.prompt("展开原因（可留空）") : "";
+    if (reason === null) return;
+    setBusy(true);
+    try {
+      const saved = await api.change(note,action,name,reason);
+      onChange();
+      if (action === "reject") {
+        if (window.confirm("已拒绝，不再提议。是否撤销？")) {
+          await api.change(saved,"restore");
+          onChange();
+        } else {
+          onDeleted();
+          return;
+        }
+      }
+      await load();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <article className="note">
       <div className="note-toolbar">
@@ -119,8 +150,24 @@ export default function NotePane({ path, onDeleted, onAuthLost }: Props) {
         <button className="danger ghost" onClick={remove} disabled={busy}>
           删除
         </button>
+        {!editing && <button className="ghost" onClick={onClose} disabled={busy}>关闭</button>}
       </div>
 
+      {!editing && <div className="note-toolbar">
+        {future ? <>
+          <button disabled={busy} onClick={() => change("materialize")}>展开为笔记</button>
+          <button disabled={busy} onClick={() => change("reject")}>拒绝</button>
+          <small>{String(note.meta.reason ?? "")}</small>
+        </> : <>
+          <select aria-label="内容状态" disabled={busy} value={String(note.meta.status ?? "")}
+            onChange={e => change(e.target.value)}>
+            <option disabled value="">内容状态</option>
+            <option value="stub">骨架</option><option value="outline">提纲</option>
+            <option value="complete">完整</option>
+          </select>
+          <button disabled={busy} onClick={() => change("create")}>＋ 未来节点</button>
+        </>}
+      </div>}
       {error ? <p className="error">{error}</p> : null}
 
       {editing ? (
@@ -135,6 +182,19 @@ export default function NotePane({ path, onDeleted, onAuthLost }: Props) {
           {note.body.trim() ? note.body : <span className="muted">（正文为空）</span>}
         </div>
       )}
+      {!editing && !future && <nav className="trail">
+        {note.guidance.length > 0 && <strong>可继续</strong>}
+        {note.guidance.map(item => <button key={item.path} onClick={() => onOpen(item.path)}>
+          {item.title}<small>{item.reason}{item.status === "future" && " · 未来节点"}</small>
+        </button>)}
+        {note.backlinks.length > 0 && <details><summary>反向链接 · {note.backlinks.length}</summary>
+          {note.backlinks.map(item => <button key={item.path} onClick={() => onOpen(item.path)}>
+            {item.title}<small>{item.kinds.join(" · ")}</small></button>)}
+        </details>}
+        {note.unlinked_mentions.length > 0 && <details><summary>未链接提及 · {note.unlinked_mentions.length}</summary>
+          {note.unlinked_mentions.map(item => <button key={item.path} onClick={() => onOpen(item.path)}>{item.title}</button>)}
+        </details>}
+      </nav>}
     </article>
   );
 }

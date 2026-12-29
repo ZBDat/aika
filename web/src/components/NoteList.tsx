@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError, errorMessage, type NoteSummary } from "../lib/api";
 
 interface Props {
@@ -14,6 +14,7 @@ export default function NoteList({
   onAuthLost,
   selectedPath,
 }: Props) {
+  const [recent, setRecent] = useState<Awaited<ReturnType<typeof api.recent>>>();
   const [items, setItems] = useState<NoteSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -23,8 +24,12 @@ export default function NoteList({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    api
-      .listNotes({ limit: 500 })
+    const timer = window.setTimeout(() => {
+      if (!selectedPath && !query.trim()) {
+        api.recent().then(data => { if (!cancelled) setRecent(data); })
+          .catch(e => { if (!cancelled) setError(errorMessage(e)); });
+      }
+      (query.trim() ? api.search(query.trim()) : api.listNotes({limit:500}))
       .then((result) => {
         if (cancelled) return;
         setItems(result.items);
@@ -38,27 +43,19 @@ export default function NoteList({
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
+    }, query.trim() ? 180 : 0);
     return () => {
+      clearTimeout(timer);
       cancelled = true;
     };
-  }, [refreshKey, onAuthLost]);
-
-  const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return items;
-    return items.filter((item) =>
-      [item.title, item.path, ...item.topic].some((field) =>
-        field.toLowerCase().includes(needle),
-      ),
-    );
-  }, [items, query]);
+  }, [refreshKey, onAuthLost, query, selectedPath]);
 
   return (
     <section className="side-panel">
       <div className="side-head">
         <input
           className="search"
-          placeholder="搜索"
+          placeholder="标题、别名或正文"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
@@ -84,11 +81,20 @@ export default function NoteList({
 
       {error ? <p className="error small">{error}</p> : null}
 
-      {loading ? null : visible.length === 0 ? (
+      {!selectedPath && !query.trim() && recent?.items.length ? (
+        <details className="trail" open>
+          <summary>接着上次读</summary>
+          <button onClick={() => onOpen(recent.items[0].path)}>{recent.items[0].title}</button>
+          {recent.suggestions.map(item => <button key={item.path} onClick={() => onOpen(item.path)}>
+            {item.title}<small>{item.from} · {item.reason}</small>
+          </button>)}
+        </details>
+      ) : null}
+      {loading ? null : items.length === 0 ? (
         <p className="muted small">没有笔记</p>
       ) : (
         <ul className="side-list">
-          {visible.map((item) => (
+          {items.map((item) => (
             <li
               key={item.path}
               className={selectedPath === item.path ? "active" : undefined}
@@ -96,7 +102,7 @@ export default function NoteList({
               title={item.path}
             >
               <span className={`dot status-${item.status ?? "stub"}`} />
-              <span className="side-title">{item.title}</span>
+              <span className="side-title">{item.title}{item.snippet && <small>{item.snippet}</small>}</span>
             </li>
           ))}
         </ul>

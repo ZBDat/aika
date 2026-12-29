@@ -7,6 +7,7 @@ files that did not change.
 from __future__ import annotations
 
 import json
+from .vault import LINK_RE
 import sqlite3
 import threading
 from pathlib import Path
@@ -144,7 +145,9 @@ class Index:
 
     # -- writes ------------------------------------------------------------
 
-    def upsert(self, note: Note, mtime: float | None = None, size: int | None = None) -> None:
+    def upsert(
+        self, note: Note, mtime: float | None = None, size: int | None = None
+    ) -> None:
         conn = self.conn
         with self._lock, conn:
             conn.execute("DELETE FROM notes WHERE path = ?", (note.path,))
@@ -182,6 +185,7 @@ class Index:
     def delete(self, path: str) -> None:
         conn = self.conn
         with self._lock, conn:
+            conn.execute("DELETE FROM access WHERE path = ?", (path,))
             conn.execute("DELETE FROM notes WHERE path = ?", (path,))
             conn.execute("DELETE FROM links WHERE src = ?", (path,))
             conn.execute("DELETE FROM link_names WHERE path = ?", (path,))
@@ -224,7 +228,7 @@ class Index:
     def rebuild(self, vault: Vault) -> dict[str, int]:
         conn = self.conn
         with self._lock, conn:
-            for table in ("notes_fts", "access", "link_names", "links", "notes"):
+            for table in ("notes_fts", "link_names", "links", "notes"):
                 conn.execute(f"DELETE FROM {table}")
         return self.sync(vault)
 
@@ -310,43 +314,92 @@ class Index:
                       COUNT(*) AS open_count
                FROM access a JOIN notes n ON n.path = a.path
                WHERE COALESCE(n.status, '') NOT IN ('future', 'rejected')
-               GROUP BY n.path ORDER BY last_access DESC LIMIT ?""",
+               AND COALESCE(n.type, '') != 'future' GROUP BY n.path ORDER BY MAX(a.rowid) DESC LIMIT ?""",
             (max(1, min(limit, 100)),),
         ).fetchall()
-        return [_row(row) | {"last_access": row["last_access"], "open_count": row["open_count"]} for row in rows]
+        return [_row(row) for row in rows]
 
-    def unlinked_mentions(self, path: str) -> list[dict[str, Any]]:
-        target = self.get(path)
-        if not target:
+    def find_notes(self, query, limit):
+        needle = query.strip().casefold()
+        if not needle:
             return []
-        names = {target["title"], *target.get("aliases", [])}
-        linked = {item["path"] for item in self.backlinks(path)}
-        found: list[dict[str, Any]] = []
-        for item, in_note in ((self.get(p), p) for p in self._all_paths()):
-            if not item or in_note == path or in_note in linked:
+        visible = self._visible_notes(False)
+        hits = []
+        for path, body in self.conn.execute("SELECT path, body FROM notes_fts"):
+            if path not in visible:
                 continue
-            note = self.conn.execute("SELECT body FROM notes_fts WHERE path = ?", (in_note,)).fetchone()
-            body = note["body"] if note else ""
-            if any(name and name.casefold() in body.casefold() for name in names):
-                found.append({"path": in_note, "title": item["title"]})
+            item = visible[path]
+            fields = [item["title"], *item["aliases"], path, *item["topic"]]
+            pos = body.casefold().find(needle)
+            if any(needle in field.casefold() for field in fields):
+                rank = 0
+            elif pos >= 0:
+                rank = 1
+            else:
+                continue
+            hits.append(
+                (
+                    rank,
+                    path,
+                    item
+                    | {
+                        "snippet": body[max(0, pos - 20) : pos + 60] if pos >= 0 else ""
+                    },
+                )
+            )
+        return [item for _, _, item in sorted(hits)[:limit]]
+
+    def unlinked_mentions(self, path: str):
+        visible = self._visible_notes(False)
+        if path not in visible:
+            return []
+        target = visible[path]
+        names = [n.casefold() for n in [target["title"], *target["aliases"]] if n]
+        linked = {item["path"] for item in self.backlinks(path)}
+        found = []
+        for src, body in self.conn.execute("SELECT path, body FROM notes_fts"):
+            if src == path or src not in visible or src in linked:
+                continue
+            plain = LINK_RE.sub(" ", body).casefold()
+            if any(name in plain for name in names):
+                found.append({"path": src, "title": visible[src]["title"]})
         return found
 
-    def guidance(self, path: str, limit: int = 5) -> list[dict[str, Any]]:
-        current = self.get(path)
-        if not current:
-            return []
-        opened = {row["path"] for row in self.conn.execute("SELECT DISTINCT path FROM access")}
-        candidates: dict[str, dict[str, Any]] = {}
-        for row in self.conn.execute("SELECT src, dst, kind FROM links WHERE src = ? OR dst = ?", (path, path)):
-            other = row["dst"] if row["src"] == path else row["src"]
-            target = self.resolved_targets().get(normalize_link_name(other), other)
-            item = self.get(target)
-            if item and target != path and target not in opened and item["status"] not in HIDDEN_STATUSES:
-                candidates[target] = {"path": target, "title": item["title"], "kind": row["kind"], "reason": f"因为当前笔记与“{item['title']}”存在 {row['kind']} 关系"}
-        return sorted(candidates.values(), key=lambda x: (KIND_PRIORITY.get(x["kind"], 0) * -1, x["title"]))[:limit]
-
-    def _all_paths(self) -> list[str]:
-        return [row["path"] for row in self.conn.execute("SELECT path FROM notes")]
+    def guidance(self, path: str, limit: int = 5):
+        visible = self._visible_notes(True)
+        opened = {
+            row[0] for row in self.conn.execute("SELECT DISTINCT path FROM access")
+        }
+        labels = {
+            "prereq": "前置知识",
+            "part_of": "上下位概念",
+            "parents": "可展开",
+            "related": "相关概念",
+            "contrast": "对照概念",
+            "sources": "来源",
+            "mention": "正文引用",
+        }
+        candidates = {}
+        for edge in self._raw_edges(visible):
+            src, dst, kind = edge["source"], edge["target"], edge["kind"]
+            if path not in (src, dst):
+                continue
+            other = dst if path == src else src
+            if other == path or other in opened or other not in visible:
+                continue
+            item = visible[other]
+            if item["status"] == "complete" and kind != "contrast":
+                continue
+            reason = labels.get(kind, kind)
+            if src != path and kind == "prereq":
+                reason = "以当前笔记为前置知识"
+            elif src != path and kind in ("sources", "mention"):
+                reason = "引用了当前笔记"
+            priority = 8 if kind == "prereq" else KIND_PRIORITY.get(kind, 0)
+            rank = (-priority, item["status"] != "stub", item["title"], other)
+            if other not in candidates or rank < candidates[other][0]:
+                candidates[other] = (rank, item | {"kind": kind, "reason": reason})
+        return [item for _, item in sorted(candidates.values())[:limit]]
 
     # -- graph -------------------------------------------------------------
 
@@ -482,7 +535,11 @@ class Index:
         else:
             ranked = sorted(
                 visible,
-                key=lambda path: (-degree[path], visible[path]["title"].casefold(), path),
+                key=lambda path: (
+                    -degree[path],
+                    visible[path]["title"].casefold(),
+                    path,
+                ),
             )
             truncated = len(ranked) > max_nodes
             order = ranked[:max_nodes]
@@ -507,14 +564,15 @@ class Index:
                 }
             )
             if is_missing:
-                missing[target] = edge.get("label") or target[len(MISSING_PREFIX):]
+                missing[target] = edge.get("label") or target[len(MISSING_PREFIX) :]
 
         if len(missing) > MAX_MISSING_NODES:
             keep = dict(sorted(missing.items())[:MAX_MISSING_NODES])
             edges = [
                 edge
                 for edge in edges
-                if not edge["target"].startswith(MISSING_PREFIX) or edge["target"] in keep
+                if not edge["target"].startswith(MISSING_PREFIX)
+                or edge["target"] in keep
             ]
             missing = keep
             truncated = True
@@ -575,9 +633,7 @@ class Index:
             visible[item["path"]] = item
         return visible
 
-    def _raw_edges(
-        self, visible: dict[str, dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def _raw_edges(self, visible: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         resolved = self.resolved_targets()
         rows = self.conn.execute(
             "SELECT src, dst, kind FROM links ORDER BY src, dst, kind"
@@ -600,9 +656,7 @@ class Index:
                 continue
             if target not in visible:
                 continue
-            edges.append(
-                {"source": row["src"], "target": target, "kind": row["kind"]}
-            )
+            edges.append({"source": row["src"], "target": target, "kind": row["kind"]})
         return edges
 
     @staticmethod

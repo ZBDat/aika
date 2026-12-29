@@ -112,8 +112,12 @@ def test_login_throttled(settings) -> None:
     limited = settings.model_copy(update={"login_max_failures": 2})
     app = create_app(limited)
     with TestClient(app) as client:
-        assert client.post("/api/auth/login", json={"password": "bad"}).status_code == 401
-        assert client.post("/api/auth/login", json={"password": "bad"}).status_code == 401
+        assert (
+            client.post("/api/auth/login", json={"password": "bad"}).status_code == 401
+        )
+        assert (
+            client.post("/api/auth/login", json={"password": "bad"}).status_code == 401
+        )
         blocked = client.post("/api/auth/login", json={"password": PASSWORD})
         assert blocked.status_code == 429
         assert "retry-after" in {key.lower() for key in blocked.headers}
@@ -129,3 +133,63 @@ def test_admin_reindex_and_commit(client: TestClient) -> None:
     commit = client.post("/api/admin/commit")
     assert commit.status_code == 200
     assert commit.json()["committed"] is False  # git disabled in tests
+
+
+def test_navigation_and_search(client):
+    login(client)
+    for path, text in {
+        "a": "---\naliases: [吸收]\n---\n# 衰减\n\n[[B]]",
+        "b": "# B\n中文全文查找",
+        "c": "---\nprereq: ['[[吸收]]']\n---\n# C",
+        "d": "# D\n吸收的例子",
+        "e": "---\nstatus: rejected\n---\n# E\n吸收的例子",
+    }.items():
+        assert (
+            client.put(
+                f"/api/notes/notes/{path}.md", json={"content": text}
+            ).status_code
+            == 201
+        )
+    a = client.get("/api/notes/notes/a.md").json()
+    assert [n["title"] for n in a["guidance"]] == ["C", "B"]
+    assert [n["title"] for n in a["unlinked_mentions"]] == ["D"]
+    assert a["backlinks"][0]["title"] == "C"
+    client.get("/api/notes/notes/b.md")
+    recent = client.get("/api/views/continue").json()
+    assert recent["items"][0]["title"] == "B"
+    assert [n["title"] for n in recent["suggestions"]] == ["C"]
+    for q, titles in [("吸收", ["衰减", "D"]), ("全文", ["B"]), ('"(', [])]:
+        hits = client.get("/api/search", params={"q": q}).json()["items"]
+        assert [n["title"] for n in hits] == titles
+
+
+def test_future_workflow(client):
+    login(client)
+    parent = client.put("/api/notes/notes/root.md", json={"content": "# 起点"}).json()
+
+    def change(note, action):
+        return client.post(
+            "/api/future",
+            json={
+                "path": note["path"],
+                "etag": note["etag"],
+                "action": action,
+                "name": "候选",
+            },
+        )
+
+    candidate = change(parent, "create").json()
+    assert (
+        client.get("/api/guidance/notes/root.md").json()["items"][0]["title"] == "候选"
+    )
+    rejected = change(candidate, "reject").json()
+    assert change(parent, "create").status_code == 409
+    assert change(candidate, "materialize").status_code == 412
+    assert not client.get("/api/search?q=候选").json()["items"]
+    restored = change(rejected, "restore").json()
+    stub = change(restored, "materialize").json()
+    assert change(stub, "outline").status_code == 200
+    note = client.get("/api/notes/" + stub["path"]).json()
+    assert note["meta"]["status"] == "outline"
+    assert note["meta"]["part_of"] == ["[[起点]]"]
+    assert "核心要点" in note["body"]

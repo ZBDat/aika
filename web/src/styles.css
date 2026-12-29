@@ -768,3 +768,9 @@ button.ghost.active {
     overflow: visible;
   }
 }
+
+.trail { display: grid; gap: .4rem; font-size: .88rem; overflow: auto; }
+.sidebar .trail { max-height: 40%; flex-shrink: 0; }
+.trail summary { cursor: pointer; padding: .4rem 0; }
+.trail button { display: block; width: 100%; text-align: left; margin: .2rem 0; overflow-wrap: anywhere; }
+.trail small, .side-title small { display: block; opacity: .72; overflow: hidden; text-overflow: ellipsis; }

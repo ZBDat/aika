@@ -10,7 +10,10 @@ export class ApiError extends Error {
   }
 }
 
+export interface Suggestion { path:string; title:string; reason:string; from?:string; status?:string }
+
 export interface NoteSummary {
+  snippet?: string;
   path: string;
   title: string;
   type: string | null;
@@ -40,6 +43,8 @@ export interface NoteDetail {
   title: string;
   links: NoteLink[];
   backlinks: Backlink[];
+  guidance: Suggestion[];
+  unlinked_mentions: Pick<Backlink,"path"|"title">[];
 }
 
 export interface GraphNode {
@@ -126,6 +131,11 @@ function noteUrl(path: string): string {
 }
 
 export const api = {
+  recent: () => request<{items:NoteSummary[]; suggestions:Suggestion[]}>("/api/views/continue"),
+  search: (q:string) => request<{items:NoteSummary[]}>("/api/search?q="+encodeURIComponent(q)),
+  change: (note: {path:string;etag:string},action:string,name="",reason="") =>
+    request<{path:string;etag:string}>("/api/future", {method:"POST",
+      body:JSON.stringify({path:note.path,etag:note.etag,action,name,reason})}),
   me: () => request<{ authenticated: boolean }>("/api/auth/me"),
   login: (password: string) =>
     request<{ authenticated: boolean }>("/api/auth/login", {
