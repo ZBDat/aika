@@ -7,6 +7,7 @@ files that did not change.
 from __future__ import annotations
 
 import json
+from .vault import LINK_RE
 import sqlite3
 import threading
 from pathlib import Path
@@ -144,7 +145,12 @@ class Index:
 
     # -- writes ------------------------------------------------------------
 
-    def upsert(self, note: Note, mtime: float | None = None, size: int | None = None) -> None:
+    def upsert(
+        self, note: Note, mtime: float | None = None, size: int | None = None
+    ) -> None:
+        if note.path.startswith("_inbox/") and note.note_type == "capture":
+            self.delete(note.path)
+            return
         conn = self.conn
         with self._lock, conn:
             conn.execute("DELETE FROM notes WHERE path = ?", (note.path,))
@@ -182,6 +188,7 @@ class Index:
     def delete(self, path: str) -> None:
         conn = self.conn
         with self._lock, conn:
+            conn.execute("DELETE FROM access WHERE path = ?", (path,))
             conn.execute("DELETE FROM notes WHERE path = ?", (path,))
             conn.execute("DELETE FROM links WHERE src = ?", (path,))
             conn.execute("DELETE FROM link_names WHERE path = ?", (path,))
@@ -224,7 +231,7 @@ class Index:
     def rebuild(self, vault: Vault) -> dict[str, int]:
         conn = self.conn
         with self._lock, conn:
-            for table in ("notes_fts", "access", "link_names", "links", "notes"):
+            for table in ("notes_fts", "link_names", "links", "notes"):
                 conn.execute(f"DELETE FROM {table}")
         return self.sync(vault)
 
@@ -295,6 +302,109 @@ class Index:
             (query, max(1, min(limit, 200))),
         ).fetchall()
         return [_row(row) for row in rows]
+
+    def record_access(self, path: str) -> None:
+        with self._lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO access(path, opened_at) VALUES (?, datetime('now'))",
+                (path,),
+            )
+
+    def recent_access(self, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """SELECT n.path, n.title, n.type, n.status, n.level, n.topic,
+                      n.aliases, n.updated, MAX(a.opened_at) AS last_access,
+                      COUNT(*) AS open_count
+               FROM access a JOIN notes n ON n.path = a.path
+               WHERE COALESCE(n.status, '') NOT IN ('future', 'rejected')
+               AND COALESCE(n.type, '') != 'future' GROUP BY n.path ORDER BY MAX(a.rowid) DESC LIMIT ?""",
+            (max(1, min(limit, 100)),),
+        ).fetchall()
+        return [_row(row) for row in rows]
+
+    def find_notes(self, query, limit):
+        needle = query.strip().casefold()
+        if not needle:
+            return []
+        visible = self._visible_notes(False)
+        hits = []
+        for path, body in self.conn.execute("SELECT path, body FROM notes_fts"):
+            if path not in visible:
+                continue
+            item = visible[path]
+            fields = [item["title"], *item["aliases"], path, *item["topic"]]
+            pos = body.casefold().find(needle)
+            if any(needle in field.casefold() for field in fields):
+                rank = 0
+            elif pos >= 0:
+                rank = 1
+            else:
+                continue
+            hits.append(
+                (
+                    rank,
+                    path,
+                    item
+                    | {
+                        "snippet": body[max(0, pos - 20) : pos + 60] if pos >= 0 else ""
+                    },
+                )
+            )
+        return [item for _, _, item in sorted(hits)[:limit]]
+
+    def unlinked_mentions(self, path: str):
+        visible = self._visible_notes(False)
+        if path not in visible:
+            return []
+        target = visible[path]
+        names = [n.casefold() for n in [target["title"], *target["aliases"]] if n]
+        linked = {item["path"] for item in self.backlinks(path)}
+        found = []
+        for src, body in self.conn.execute("SELECT path, body FROM notes_fts"):
+            if src == path or src not in visible or src in linked:
+                continue
+            plain = LINK_RE.sub(" ", body).casefold()
+            if any(name in plain for name in names):
+                found.append({"path": src, "title": visible[src]["title"]})
+        return found
+
+    def guidance(self, path: str, limit: int = 5):
+        visible = self._visible_notes(True)
+        opened = {
+            row[0] for row in self.conn.execute("SELECT DISTINCT path FROM access")
+        }
+        labels = {
+            "prereq": "前置知识",
+            "part_of": "上下位概念",
+            "parents": "可展开",
+            "related": "相关概念",
+            "contrast": "对照概念",
+            "sources": "来源",
+            "mention": "正文引用",
+        }
+        candidates = {}
+        for edge in self._raw_edges(visible):
+            src, dst, kind = edge["source"], edge["target"], edge["kind"]
+            if path not in (src, dst):
+                continue
+            other = dst if path == src else src
+            if other == path or other in opened or other not in visible:
+                continue
+            item = visible[other]
+            if item["status"] == "complete" and kind != "contrast":
+                continue
+            reason = labels.get(kind, kind)
+            if kind == "part_of":
+                reason = "回到上层概念" if src == path else "深入一个分支"
+            elif src != path and kind == "prereq":
+                reason = "以当前笔记为前置知识"
+            elif src != path and kind in ("sources", "mention"):
+                reason = "引用了当前笔记"
+            priority = 8 if kind == "prereq" else KIND_PRIORITY.get(kind, 0)
+            rank = (-priority, item["status"] != "stub", item["title"], other)
+            if other not in candidates or rank < candidates[other][0]:
+                candidates[other] = (rank, item | {"kind": kind, "reason": reason})
+        return [item for _, item in sorted(candidates.values())[:limit]]
 
     # -- graph -------------------------------------------------------------
 
@@ -367,6 +477,7 @@ class Index:
         depth: int = 2,
         explore: bool = False,
         limit: int = 300,
+        pin: list[str] | None = None,
     ) -> dict[str, Any]:
         """Subgraph around `focus` (or whole vault when focus is None)."""
         max_nodes = max(1, min(int(limit), 2000))
@@ -430,9 +541,24 @@ class Index:
         else:
             ranked = sorted(
                 visible,
-                key=lambda path: (-degree[path], visible[path]["title"].casefold(), path),
+                key=lambda path: (
+                    -degree[path],
+                    visible[path]["title"].casefold(),
+                    path,
+                ),
             )
             truncated = len(ranked) > max_nodes
+            if truncated and pin:
+                # Reserve the requested path and its immediate context in large vaults.
+                required = {path for path in pin if path in visible}
+                nearby = set()
+                for edge in merged_edges:
+                    a, b = edge["source"], edge["target"]
+                    if a in required:
+                        nearby.add(b)
+                    if b in required:
+                        nearby.add(a)
+                ranked.sort(key=lambda path: (path not in required, path not in nearby))
             order = ranked[:max_nodes]
             selected = set(order)
 
@@ -455,14 +581,15 @@ class Index:
                 }
             )
             if is_missing:
-                missing[target] = edge.get("label") or target[len(MISSING_PREFIX):]
+                missing[target] = edge.get("label") or target[len(MISSING_PREFIX) :]
 
         if len(missing) > MAX_MISSING_NODES:
             keep = dict(sorted(missing.items())[:MAX_MISSING_NODES])
             edges = [
                 edge
                 for edge in edges
-                if not edge["target"].startswith(MISSING_PREFIX) or edge["target"] in keep
+                if not edge["target"].startswith(MISSING_PREFIX)
+                or edge["target"] in keep
             ]
             missing = keep
             truncated = True
@@ -523,9 +650,7 @@ class Index:
             visible[item["path"]] = item
         return visible
 
-    def _raw_edges(
-        self, visible: dict[str, dict[str, Any]]
-    ) -> list[dict[str, Any]]:
+    def _raw_edges(self, visible: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         resolved = self.resolved_targets()
         rows = self.conn.execute(
             "SELECT src, dst, kind FROM links ORDER BY src, dst, kind"
@@ -548,9 +673,7 @@ class Index:
                 continue
             if target not in visible:
                 continue
-            edges.append(
-                {"source": row["src"], "target": target, "kind": row["kind"]}
-            )
+            edges.append({"source": row["src"], "target": target, "kind": row["kind"]})
         return edges
 
     @staticmethod
@@ -596,6 +719,29 @@ class Index:
             }
             for item in merged.values()
         ]
+
+    def gaps(self):
+        visible = self._visible_notes(False)
+        connected = set()
+        missing = {}
+        for edge in self._raw_edges(visible):
+            src, dst = edge["source"], edge["target"]
+            if dst.startswith(MISSING_PREFIX):
+                missing.setdefault(src, set()).add(edge["label"])
+            elif src != dst:
+                connected.update((src, dst))
+        items = []
+        for path, note in visible.items():
+            reasons = []
+            if path not in connected:
+                reasons.append("孤立笔记")
+            if note["status"] == "stub":
+                reasons.append("骨架")
+            if path in missing:
+                reasons.append("未建链接：" + "、".join(sorted(missing[path])))
+            if reasons:
+                items.append(note | {"snippet": " · ".join(reasons)})
+        return sorted(items, key=lambda n: n["title"])
 
     def stats(self) -> dict[str, int]:
         notes = self.conn.execute("SELECT COUNT(*) AS n FROM notes").fetchone()["n"]

@@ -62,7 +62,9 @@ status: stub
 [[beam-hardening]]
 """,
     )
-    vault.write("notes/beam.md", "---\ntype: concept\nstatus: complete\n---\n\n# 射束\n")
+    vault.write(
+        "notes/beam.md", "---\ntype: concept\nstatus: complete\n---\n\n# 射束\n"
+    )
     vault.write("notes/imaging.md", "---\ntype: concept\nstatus: stub\n---\n\n# 成像\n")
     vault.write(
         "notes/future-hardening.md",
@@ -156,9 +158,7 @@ def test_missing_links_only_in_explore_mode(graph) -> None:
     _, index = graph
     default = index.graph(focus="notes/scatter.md", depth=1)
     assert not any(node["missing"] for node in default["nodes"])
-    assert not any(
-        edge["target"].startswith("missing:") for edge in default["edges"]
-    )
+    assert not any(edge["target"].startswith("missing:") for edge in default["edges"])
 
     result = index.graph(focus="notes/scatter.md", depth=1, explore=True)
     missing = {node["id"]: node for node in result["nodes"] if node["missing"]}
@@ -205,6 +205,17 @@ def test_node_limit_truncates(graph) -> None:
     assert note_paths(result) == {"notes/attenuation.md"}
 
 
+def test_pins_respect_budget_and_visibility(graph):
+    _, index = graph
+    pinned = index.graph(limit=1, pin=["notes/scatter.md"])
+    assert pinned["truncated"] and note_paths(pinned) == {"notes/scatter.md"}
+    hidden = list(note_paths(index.graph(explore=True)) - note_paths(index.graph()))
+    assert hidden
+    assert note_paths(index.graph(limit=2, pin=hidden)) == note_paths(
+        index.graph(limit=2)
+    )
+
+
 def test_parallel_edges_merge_to_one(graph) -> None:
     _, index = graph
     result = index.graph(focus="notes/ct-reconstruction.md", depth=1)
@@ -220,7 +231,9 @@ def test_parallel_edges_merge_to_one(graph) -> None:
     assert edge["kind"] == "part_of"
     assert set(edge["kinds"]) == {"part_of", "mention"}
 
-    focused = next(node for node in result["nodes"] if node["path"] == "notes/ct-reconstruction.md")
+    focused = next(
+        node for node in result["nodes"] if node["path"] == "notes/ct-reconstruction.md"
+    )
     assert focused["degree"] >= 2
 
 
@@ -229,9 +242,10 @@ def test_graph_api_and_backlinks(settings) -> None:
     with TestClient(app) as client:
         assert client.get("/api/graph").status_code == 401
 
-        assert client.post(
-            "/api/auth/login", json={"password": PASSWORD}
-        ).status_code == 200
+        assert (
+            client.post("/api/auth/login", json={"password": PASSWORD}).status_code
+            == 200
+        )
 
         client.put(
             "/api/notes/notes/a.md",
@@ -262,9 +276,7 @@ def test_graph_api_and_backlinks(settings) -> None:
         assert listed["total"] == 2
         assert all(item["path"] != "notes/future.md" for item in listed["items"])
 
-        with_hidden = client.get(
-            "/api/notes", params={"include_hidden": "true"}
-        ).json()
+        with_hidden = client.get("/api/notes", params={"include_hidden": "true"}).json()
         assert with_hidden["total"] == 3
         assert any(item["path"] == "notes/future.md" for item in with_hidden["items"])
 

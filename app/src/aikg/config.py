@@ -42,6 +42,8 @@ class Settings(BaseSettings):
 
     # Product knobs (unused in M0, defined so config stays stable)
     llm_enabled: bool = False
+    deepseek_api_key: str = ""
+    deepseek_model: str = "deepseek-chat"
     fade_after_days: int = 30
     max_generation_nodes: int = 200
 
