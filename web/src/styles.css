@@ -468,11 +468,17 @@ blockquote {
   flex: 1;
   isolation: isolate;
 }
-.graph-pane,
+.graph-pane {
+  background: #070b12;
+  --accent: var(--gold);
+  --active: #e7c48918;
+}
+[data-theme="day"] .graph-pane {
+  background: #edf1f4;
+}
 .center {
   background: radial-gradient(ellipse at 52% 47%, var(--cloud), var(--sky) 78%);
 }
-.graph-pane:before,
 .center:before {
   content: "";
   position: absolute;
@@ -481,12 +487,10 @@ blockquote {
   background-image: url("/stars.svg");
   opacity: 0.68;
 }
-[data-theme="day"] .graph-pane:before,
 [data-theme="day"] .center:before {
   filter: invert(1);
   opacity: 0.47;
 }
-.graph-pane:after,
 .center:after {
   content: "";
   pointer-events: none;
@@ -500,6 +504,153 @@ blockquote {
   position: absolute;
   inset: 0;
 }
+.starfield {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: radial-gradient(ellipse at center, #09111e, #03060d);
+}
+.starfield canvas {
+  position: absolute;
+  inset: -12px;
+  width: calc(100% + 24px);
+  height: calc(100% + 24px);
+  animation: sky-shift 30s ease-in-out infinite alternate;
+}
+.starfield canvas + canvas {
+  animation: twinkle 6s ease-in-out infinite alternate;
+}
+.starfield::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse 78% 80% at center,
+    transparent 53%,
+    #02050b90
+  );
+}
+[data-theme="day"] .starfield {
+  filter: invert(1) grayscale(1);
+  opacity: 0.67;
+}
+@keyframes sky-shift {
+  from {
+    opacity: 0.72;
+    transform: translate(-9px, 6px);
+  }
+  to {
+    opacity: 0.98;
+    transform: translate(9px, -6px);
+  }
+}
+@keyframes twinkle {
+  from {
+    opacity: 0.52;
+  }
+  to {
+    opacity: 0.96;
+  }
+}
+.lights,
+.lights > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.lights {
+  color: #c0dbfb;
+}
+[data-theme="day"] .lights {
+  color: #395774;
+}
+.halo {
+  position: absolute;
+  translate: -50% -50%;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  box-shadow:
+    inset 0 0 8px currentColor,
+    0 0 9px currentColor;
+  animation: halo-breath 5.6s ease-in-out infinite;
+}
+.halo.gold {
+  color: var(--gold);
+}
+.halo.quiet:not(.steady) {
+  filter: opacity(0.24);
+}
+.halo.steady {
+  animation: none;
+  opacity: 0.9;
+}
+@keyframes halo-breath {
+  0%,
+  100% {
+    transform: scale(1.06);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(0.76);
+    opacity: 0.22;
+  }
+}
+.lights > svg path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-dasharray: 0.065 1.05;
+  filter: drop-shadow(0 0 4px currentColor);
+  animation: trace-edge 1.4s ease-out both;
+}
+@keyframes trace-edge {
+  from {
+    stroke-dashoffset: 0.08;
+    opacity: 0;
+  }
+  15%,
+  73% {
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: -1;
+    opacity: 0;
+  }
+}
+.still .halo:not(.steady) {
+  animation: none;
+  opacity: 0.43;
+}
+.still .starfield canvas {
+  animation-play-state: paused;
+}
+.still .lights > svg {
+  display: none;
+}
+.node-actions {
+  position: absolute;
+  display: flex;
+  width: max-content;
+  padding: 0 4px;
+  pointer-events: auto;
+  background: var(--glass);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  backdrop-filter: blur(16px);
+}
+.node-actions button {
+  min-height: 44px;
+  border-radius: 24px;
+}
+.node-actions[hidden] {
+  display: none;
+}
+
 .map-nav,
 .graph-actions,
 .zoom,
@@ -522,13 +673,8 @@ blockquote {
 .graph-actions {
   right: 22px;
 }
-.graph-actions select,
-.graph-actions button,
-.zoom,
-.wander,
 .route,
-.hint,
-.map-nav {
+.hint {
   backdrop-filter: blur(16px);
   border: 1px solid var(--line);
   background: var(--glass);
@@ -536,10 +682,36 @@ blockquote {
 }
 .graph-actions select,
 .graph-actions button,
-.wander {
+.wander button,
+.zoom button,
+.map-nav button {
+  color: var(--copy);
+  min-height: 42px;
+}
+.map-nav .atlas-toggle {
+  font:
+    28px/1 Georgia,
+    serif;
+  color: var(--ink);
+  letter-spacing: 0.04em;
+  padding: 0;
+  margin-right: 10px;
+}
+.atlas-toggle .mark {
+  width: 33px;
+  height: 33px;
+}
+.graph-actions select {
   font-size: 13px;
-  min-height: 38px;
-  padding: 7px 13px;
+  background: var(--field);
+}
+.zoom,
+.wander {
+  display: flex;
+  align-items: center;
+}
+.wander button:last-child {
+  color: var(--gold);
 }
 .graph-actions select {
   padding-right: 6px;
@@ -648,11 +820,15 @@ blockquote {
   padding: 11px;
 }
 .note-pane {
+  position: relative;
   width: clamp(394px, 35vw, 680px);
   border-left: 1px solid var(--line);
   background: var(--page);
   overflow: auto;
   overscroll-behavior: contain;
+}
+.note h2 {
+  text-wrap: balance;
 }
 .note {
   min-height: 100%;
@@ -855,6 +1031,15 @@ div.future p {
 .cm-editor .cm-scroller {
   font-family: inherit;
 }
+@media (min-width: 721px) {
+  .workspace.reading:not(.immersed) .note-pane {
+    margin: 18px 18px 18px 0;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--page) 95%, transparent);
+    box-shadow: 0 18px 65px #0003;
+  }
+}
 .immersed .graph-pane {
   display: none;
 }
@@ -945,7 +1130,25 @@ div.future p {
     left: 10px;
     right: 10px;
   }
-  .map-nav button:not(:first-child) {
+  .map-nav .atlas-toggle {
+    font-size: 22px;
+    margin-right: 2px;
+  }
+  .atlas-toggle .mark {
+    width: 27px;
+    height: 27px;
+  }
+  .map-nav button:not(:first-child):not(.map-search) {
+    display: none;
+  }
+  .graph.local-map .graph-actions button {
+    padding-inline: 5px;
+  }
+  .graph-actions select {
+    font-size: 13px !important;
+  }
+  .graph-pane:has(.local-map) .map-nav span,
+  .graph-pane:has(.local-map) .map-search {
     display: none;
   }
   .reading .map-nav,
@@ -966,6 +1169,18 @@ div.future p {
   }
   footer {
     padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 380px) {
+  .wander {
+    gap: 0 !important;
+  }
+  .wander button {
+    padding-inline: 5px;
+    gap: 5px;
+  }
+  .zoom button[title]:has(> svg:only-child) {
+    padding-inline: 6px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
