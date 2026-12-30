@@ -10,6 +10,12 @@ RUN npm run build
 
 # ---- runtime ---------------------------------------------------------------
 FROM python:3.12-slim
+# GitSync initializes the vault during application startup.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && git --version \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
