@@ -410,16 +410,18 @@ class Index:
 
     def resolved_targets(self) -> dict[str, str]:
         """wiki-link name -> note path. Real notes win over future tombstones."""
-        rows = self.conn.execute(
-            """
-            SELECT ln.name, ln.path, n.status, n.type
-            FROM link_names ln
-            JOIN notes n ON n.path = ln.path
-            ORDER BY (COALESCE(n.status, '') IN ('future', 'rejected')) ASC,
-                     LENGTH(ln.path) ASC,
-                     ln.path ASC
-            """
-        ).fetchall()
+        # Readers share the watcher connection and can see its uncommitted deletes.
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT ln.name, ln.path, n.status, n.type
+                FROM link_names ln
+                JOIN notes n ON n.path = ln.path
+                ORDER BY (COALESCE(n.status, '') IN ('future', 'rejected')) ASC,
+                         LENGTH(ln.path) ASC,
+                         ln.path ASC
+                """
+            ).fetchall()
         resolved: dict[str, str] = {}
         for row in rows:
             resolved.setdefault(row["name"], row["path"])
@@ -639,7 +641,8 @@ class Index:
 
     def _visible_notes(self, explore: bool) -> dict[str, dict[str, Any]]:
         hidden = {"rejected"} if explore else HIDDEN_STATUSES
-        rows = self.conn.execute(f"SELECT {FIELDS} FROM notes").fetchall()
+        with self._lock:
+            rows = self.conn.execute(f"SELECT {FIELDS} FROM notes").fetchall()
         visible: dict[str, dict[str, Any]] = {}
         for row in rows:
             item = _row(row)
