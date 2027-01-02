@@ -3,12 +3,16 @@ services:
     build:
       context: .
       dockerfile: app/Dockerfile
+      args:
+        # Older hand-written .env files relied on Git being enabled when omitted.
+        GIT_ENABLED: "${GIT_ENABLED:-true}"
     env_file:
       - .env
     environment:
       VAULT_DIR: /vault
       DATA_DIR: /data
       WEB_DIST: /app/web/dist
+      GIT_ENABLED: "${GIT_ENABLED:-true}"
     volumes:
       - ./vault:/vault
       - ./data:/data

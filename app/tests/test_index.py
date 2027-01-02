@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from threading import Event
 
 from aikg.index import SCHEMA_VERSION, Index
 from aikg.vault import Vault
@@ -9,6 +11,33 @@ from aikg.vault import Vault
 def build(index: Index, vault: Vault) -> dict[str, int]:
     stats = index.sync(vault)
     return stats
+
+
+def test_link_resolution_waits_for_watcher_reindex(tmp_path) -> None:
+    vault = Vault(tmp_path / "vault")
+    vault.init_layout()
+    note, _ = vault.write("b.md", "# B")
+    index = Index(tmp_path / "index.sqlite").open()
+    started = Event()
+
+    def resolve():
+        started.set()
+        return index.resolved_targets()
+
+    try:
+        index.upsert(note)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            # Pause the writer between the DELETE and INSERT in upsert.
+            with index._lock, index.conn:
+                index.conn.execute("DELETE FROM link_names WHERE path = 'b.md'")
+                targets = pool.submit(resolve)
+                assert started.wait(timeout=5)
+                done, _ = wait([targets], timeout=0.1)
+                assert not done
+                index.conn.execute("INSERT INTO link_names(name, path) VALUES ('b', 'b.md')")
+            assert targets.result(timeout=5)["b"] == "b.md"
+    finally:
+        index.close()
 
 
 def test_sync_filters_and_links(tmp_path) -> None:

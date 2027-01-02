@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux · bash start-aika.sh [aika.example.com]
+# Linux · bash start-aika.sh [--no-build] [aika.example.com]
 set +x
 set -euo pipefail
 umask 077
@@ -7,13 +7,16 @@ umask 077
 fail() { printf '启动中止 — %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
-用法  bash start-aika.sh [域名]
+用法  bash start-aika.sh [--no-build] [域名]
 首次运行会询问域名和管理员密码。请先把域名指向本机，开放 TCP 80、443。
 需要 Docker、Compose 2.24.4 或更新版本以及 curl。
 在已有项目中使用本地源码。单独运行时下载固定版本到脚本旁的 aika/。
 再次执行会复用配置，按当前源码构建并启动。不会自动升级或清空数据。
+--no-build  直接使用已导入或构建好的本地应用镜像，忽略源码更新。
 HELP
 }
+build=true
+if [[ ${1:-} == --no-build ]]; then build=false; shift; fi
 case ${1:-} in -h|--help) usage; exit 0;; esac
 (( $# <= 1 )) || { usage; exit 2; }
 for bin in docker curl awk; do
@@ -57,7 +60,7 @@ fi
 printf '项目目录  %s\n' "$PWD"
 
 # 显式指定文件，避免继承终端中其他项目的配置或管理员凭据。
-unset AIKA_DOMAIN ADMIN_PASSWORD ADMIN_PASSWORD_HASH
+unset AIKA_DOMAIN ADMIN_PASSWORD ADMIN_PASSWORD_HASH GIT_ENABLED
 base=(docker compose -f docker-compose.yml)
 https=(docker compose -f docker-compose.yml -f docker-compose.override.yml)
 cat >"$tmp/override.yml" <<'COMPOSE'
@@ -135,8 +138,21 @@ if [[ -z $hash ]]; then
     fail '请设置符合长度要求的非默认密码。'
 fi
 
-printf '正在构建应用镜像 …\n'
-"${base[@]}" build app
+if [[ $build == true ]]; then
+  printf '正在构建应用镜像 …\n'
+  "${base[@]}" build app
+else
+  image=$("${base[@]}" config --images app)
+  docker image inspect "$image" >/dev/null 2>&1 ||
+    fail "未找到本地应用镜像 $image。请先导入镜像，或去掉 --no-build 重新运行。"
+  git_enabled=$(setting GIT_ENABLED)
+  case ${git_enabled,,} in
+    0|false|f|no|n|off) ;;
+    *) docker run --rm --network none --pull never "$image" git --version >/dev/null 2>&1 ||
+         fail '当前配置需要 Git。请去掉 --no-build 重新构建，或在 .env 明确设置 GIT_ENABLED=false。' ;;
+  esac
+  printf '复用本地应用镜像 %s，跳过构建。\n' "$image"
+fi
 if [[ -z $hash ]]; then
   # 密码仅通过标准输入传递，不进入命令参数或日志。
   hash=$(printf '%s' "$password" | "${base[@]}" run --rm --no-deps -T app \
@@ -159,7 +175,7 @@ mv -f -- "$pending" .env
 pending=
 
 printf '正在启动 Aika 和 Caddy …\n'
-if ! "${https[@]}" up -d --wait --wait-timeout 150; then
+if ! "${https[@]}" up -d --no-build --wait --wait-timeout 150; then
   "${https[@]}" ps -a >&2 || true
   fail '请检查 80、443 端口是否被占用。在项目目录执行 docker compose logs --tail=80 app caddy。'
 fi

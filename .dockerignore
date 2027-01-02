@@ -1,12 +1,14 @@
-.git
-.gitignore
-.venv
-.env
-data
-vault
-web/node_modules
-web/dist
+# Only send files used by app/Dockerfile.
+**
+!app/pyproject.toml
+!app/src/
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/tsconfig.json
+!web/vite.config.ts
+!web/public/
+!web/src/
 **/__pycache__
 **/*.pyc
-.pytest_cache
-*.egg-info
+**/.env*
