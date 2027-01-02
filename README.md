@@ -21,11 +21,19 @@
 bash start-aika.sh aika.example.com
 ```
 
-也可以单独下载 [start-aika.sh](start-aika.sh)，放到可写目录后执行同一命令。脚本优先使用本地项目。找不到项目时，会下载并校验固定版本 `8a5a3c8` 的源码到脚本旁的 `aika/`，无需在宿主机安装 Git。重复运行会按现有源码构建，升级需先自行更新源码。
+使用精简构建时，请在完整项目目录运行 [start-aika.sh](start-aika.sh)。单独下载脚本且本地没有项目时，脚本会下载并校验固定版本 `8a5a3c8` 到脚本旁的 `aika/`。该版本仍使用旧构建方式。宿主机无需安装 Git。
 
 - 首次运行按提示设置管理员密码。脚本将 Argon2 哈希写入 `.env`，生成 `docker-compose.override.yml`，使用 Caddy 自动申请证书。已有非默认明文密码会转为哈希。检测到不同的自定义覆盖文件时会停止并保留原文件。
 - 新建配置默认关闭笔记 Git 自动提交和模型调用。已有配置沿用原设置。笔记和应用数据分别保存在项目目录下的 `vault/` 和 `data/`。
 - 本机 HTTPS 健康检查通过后，在客户机浏览器打开 `https://aika.example.com`。如无法访问，在项目目录执行 `docker compose ps` 和 `docker compose logs --tail=80 app caddy`，并核对域名解析和公网端口。
+
+### 加快部署
+
+- **已构建或导入应用镜像**　执行 `bash start-aika.sh --no-build`。首次启动可在末尾加上域名。脚本复用本地应用镜像，仍会检查 HTTPS。首次运行可能需要下载 Caddy。
+- **更新了源码或切换 Git 开关**　执行 `bash start-aika.sh`。局域网部署执行 `docker compose up -d --build`。保留 Docker 的 BuildKit 缓存，单独改动后端代码时可以复用 Python 依赖和前端构建结果。
+- **笔记版本历史**　新安装默认使用 `GIT_ENABLED=false`，镜像省去 Git 及其系统依赖。需要每 5 分钟自动提交时将 `.env` 改为 `GIT_ENABLED=true` 并重新构建。为兼容旧安装，Compose 在缺少该项时仍启用 Git。关闭自动提交会保留已有笔记与 Git 历史。
+
+跨机器构建时，先在相同架构的机器上用同一份源码及相同的 `GIT_ENABLED` 构建。两端都使用默认的 `aika` 项目名时，可以用 `docker image save -o aika-app.tar aika-app:latest` 导出，再在服务器执行 `docker image load -i aika-app.tar`。自定义项目名时，可用 `docker compose -f docker-compose.yml config --images app` 确认所需标签。
 
 ## 本机启动（局域网）
 
@@ -37,7 +45,7 @@ docker compose up -d --build
 打开 `http://<本机局域网 IP>:8080`，用 `.env` 里的 `ADMIN_PASSWORD` 登录。
 
 - vault（md 文件）挂载在 `./vault`，索引在 `./data/index.sqlite`（可删，自动重建）
-- `vault/` 是独立 git 仓库，后台每 5 分钟自动提交；`docker compose run --rm app aikg rebuild` 可重建索引
+- 用 `docker compose run --rm app aikg rebuild` 重建索引。笔记 Git 历史可按上文启用。
 - 换密码：`docker compose run --rm app aikg hash-password` → 输出粘进 `.env` 的 `ADMIN_PASSWORD_HASH`，并删掉 `ADMIN_PASSWORD`
 - Linux 服务器上如果 `vault/` 属主不对（容器默认 root），在 compose 的 `app` 下加 `user: "1000:1000"`
 
