@@ -1,0 +1,27 @@
+name: aika-myrss
+services:
+  aika-web:
+    image: "${AIKA_CURRENT:-ghcr.io/zbdat/aika:latest}"
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      ADMIN_PASSWORD_HASH: "${AIKA_ADMIN_HASH:?Run bash start.sh first}"
+      COOKIE_SECURE: "true"
+      VAULT_DIR: /vault
+      DATA_DIR: /data
+      WEB_DIST: /app/web/dist
+      GIT_ENABLED: "false"
+      LLM_ENABLED: "false"
+    volumes:
+      - ./vault:/vault
+      - ./data:/data
+    networks: [proxy]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  proxy:
+    external: true
+    name: "${AIKA_CADDY_NET:?Run bash start.sh first}"

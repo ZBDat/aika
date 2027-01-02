@@ -20,3 +20,9 @@ web/dist/
 .DS_Store
 .idea/
 .vscode/
+
+# Existing-Caddy deployment
+/deploy/.deploy.lock
+/deploy/.env.tmp.*
+/deploy/Caddyfile.backup.*
+/deploy/aika-image.tar
