@@ -1,5 +1,9 @@
+import { diameter, isCrystal, isHollow, landmarks } from "../lib/constellation";
+import Starfield from "./Starfield";
+import GraphLights from "./GraphLights";
 import { layoutOverview } from "../lib/layout";
 import {
+  ArrowLeft,
   Compass,
   Maximize,
   Minus,
@@ -9,7 +13,7 @@ import {
   Orbit,
 } from "lucide-react";
 import { useLibrary, kindNames, loadLocal, persist } from "../lib/atlas";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import cytoscape, {
   type Core,
   type ElementDefinition,
@@ -32,26 +36,18 @@ interface Props {
 function palette(dark: boolean) {
   return dark
     ? {
-        surface: "#1b3247",
-        text: "#ebf2f8",
-        border: "#9cb4cc",
-        muted: "#89a8c0",
-        outline: "#79d7cc",
-        complete: "#efc681",
-        missing: "#eb997e",
-        edge: "#779fb9",
-        halo: "#5da39e",
+        surface: "#0a1220",
+        text: "#dfebf9",
+        muted: "#b9c9dd",
+        complete: "#f1ce95",
+        edge: "#a8bfdc",
       }
     : {
-        surface: "#fbfbf7",
-        text: "#233643",
-        border: "#73889b",
-        muted: "#658390",
-        outline: "#27897d",
-        complete: "#af6e25",
-        missing: "#b64534",
-        edge: "#7898a8",
-        halo: "#569c98",
+        surface: "#f4f6f8",
+        text: "#253849",
+        muted: "#526779",
+        complete: "#955d1e",
+        edge: "#536d84",
       };
 }
 export default function GraphView({
@@ -62,6 +58,13 @@ export default function GraphView({
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const cyRef = useRef<Core | null>(null);
+  const [graph, setGraph] = useState<Core>();
+  const [picked, setPicked] = useState<string>();
+  const [branch, setBranch] = useState<string>();
+  const beforeBranch = useRef<{
+    pan: { x: number; y: number };
+    zoom: number;
+  }>();
   const positionsRef = useRef(new Map<string, { x: number; y: number }>());
   const viewportRef = useRef<{
     pan: { x: number; y: number };
@@ -71,19 +74,66 @@ export default function GraphView({
   const onOpenRef = useRef(onOpen);
   onOpenRef.current = onOpen;
 
-  const { byPath, dark, route, show, refresh, open } = useLibrary();
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const [moving, setMoving] = useState(() => loadLocal("motion", !reduced));
-  const motion = useRef(moving);
-  motion.current = moving;
+  const { byPath, dark, route, stars, show, refresh, open } = useLibrary();
+  const [preference] = useState(() =>
+    matchMedia("(prefers-reduced-motion: reduce)"),
+  );
+  const [reduced, setReduced] = useState(preference.matches);
+  useEffect(() => {
+    const changed = () => setReduced(preference.matches);
+    preference.addEventListener("change", changed);
+    return () => preference.removeEventListener("change", changed);
+  }, [preference]);
+  const [moving, setMoving] = useState(() => loadLocal("motion", true));
+  const animate = moving && !reduced && !focusPath;
   const [hint, setHint] = useState<{ id: string; text: string }>();
   const showRef = useRef(show);
   showRef.current = show;
   const [data, setData] = useState<GraphResponse | null>(null);
   const [explore, setExplore] = useState(false);
   const [depth, setDepth] = useState(0);
-  const local = depth > 0 && !route.length && !!focusPath;
-  const focus = local ? focusPath : undefined;
+  const local = depth > 0 && !route.length && !!(focusPath || branch);
+  const focus = local ? focusPath || branch : undefined;
+  const featured = useMemo(
+    () => (data ? landmarks(data, stars) : []),
+    [data, stars],
+  );
+  const pick = !focusPath && !route.length ? picked : undefined;
+  const active = pick || focusPath || hint?.id || focus;
+  const leaveBranch = () => {
+    setPicked(undefined);
+    setBranch(undefined);
+    setDepth(0);
+    setHint(undefined);
+  };
+  useEffect(() => {
+    if (
+      focusPath ||
+      route.length ||
+      (picked && !data?.nodes.some((n) => n.id === picked))
+    )
+      setPicked(undefined);
+    if (
+      route.length ||
+      (branch &&
+        !focusPath &&
+        !byPath.has(branch) &&
+        data?.focus === branch &&
+        !data.nodes.length)
+    )
+      leaveBranch();
+  }, [focusPath, route, byPath, branch, data, picked]);
+  useEffect(() => {
+    if (!picked && !branch) return;
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || focusPath || e.defaultPrevented) return;
+      e.preventDefault();
+      if (picked) setPicked(undefined);
+      else leaveBranch();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [picked, branch, focusPath]);
   const current = useRef(focusPath);
   current.current = focusPath;
   const routeRef = useRef(route);
@@ -125,11 +175,16 @@ export default function GraphView({
     const container = containerRef.current;
     if (!container || !data) return;
 
+    setHint(undefined);
     const colors = palette(dark);
     const dense = data.nodes.length > 65;
     const elements: ElementDefinition[] = [
       ...data.nodes.map((node) => ({
+        classes: [isHollow(node) ? "hollow" : "", isCrystal(node) ? "gold" : ""]
+          .join(" ")
+          .trim(),
         data: {
+          size: diameter(node),
           id: node.id,
           label: node.label,
           path: node.path ?? "",
@@ -145,6 +200,8 @@ export default function GraphView({
           source: edge.source,
           target: edge.target,
           kind: edge.kind,
+          relation:
+            edge.kind === "mention" ? "" : kindNames[edge.kind] || edge.kind,
         },
       })),
     ];
@@ -160,86 +217,55 @@ export default function GraphView({
         {
           selector: "node",
           style: {
-            "background-color": colors.surface,
-            "border-color": colors.border,
-            "border-width": 1.5,
-            width: "mapData(degree, 0, 12, 13, 34)",
-            height: "mapData(degree, 0, 12, 13, 34)",
+            shape: "ellipse",
+            "background-color": colors.text,
+            width: "data(size)",
+            height: "data(size)",
             label: "data(label)",
             color: colors.text,
             "font-size": dense ? 15 : 12,
-            "min-zoomed-font-size": dense ? 8 : 0,
-            "font-family": "system-ui, sans-serif",
-            "text-outline-color": dark ? "#0e1b2a" : "#f3f5f3",
+            "min-zoomed-font-size": dense ? 13 : 0,
+            "font-family": '"Noto Serif CJK SC", "Songti SC", SimSun, serif',
+            "text-outline-color": colors.surface,
             "text-outline-width": 2,
-            "underlay-color": colors.muted,
-            "underlay-opacity": 0.055,
-            "underlay-padding": 5,
-            "underlay-shape": "ellipse",
             "text-valign": "bottom",
-            "text-margin-y": 8,
+            "text-margin-y": 10,
+            "text-events": "yes",
             "text-wrap": "wrap",
+            "text-overflow-wrap": "anywhere",
             "text-max-width": "120px",
-            "transition-property": "opacity, border-width",
-            "transition-duration": 150,
           },
         },
         {
-          selector: 'node[status="outline"]',
-          style: {
-            "border-color": colors.outline,
-            "border-width": 2,
-            "underlay-color": colors.halo,
-            "underlay-opacity": 0.16,
-            "underlay-padding": 6,
-          },
-        },
-        {
-          selector: 'node[status="complete"]',
+          selector: "node.gold",
           style: {
             "background-color": colors.complete,
-            "underlay-color": colors.complete,
-            "underlay-opacity": 0.13,
-            "underlay-padding": 7,
-            "border-color": colors.complete,
+            color: colors.complete,
           },
         },
         {
-          selector: 'node[status="future"]',
+          selector: "node.hollow",
           style: {
-            "border-style": "dashed",
             "background-color": colors.surface,
-            "border-color": colors.muted,
+            "border-color": colors.text,
+            "border-width": 1.35,
           },
         },
         {
           selector: 'node[missing="yes"]',
-          style: {
-            shape: "diamond",
-            "background-color": colors.surface,
-            "background-opacity": 0,
-            "border-color": colors.missing,
-            "border-style": "dashed",
-            "border-width": 1.5,
-            color: colors.missing,
-            "font-size": 10,
-          },
+          style: { "border-style": "dashed", color: colors.muted },
         },
+        { selector: 'node[heat="old"]', style: { opacity: 0.65 } },
         {
-          selector: 'node[heat="hot"]',
-          style: { "border-width": 4, "font-weight": "bold" },
-        },
-        {
-          selector: 'node[heat="old"]',
-          style: { opacity: 0.5 },
+          selector: "node.landmark, node.path",
+          style: { "min-zoomed-font-size": 0 },
         },
         {
           selector: "node.focused",
           style: {
-            "underlay-color": colors.complete,
-            "underlay-padding": 11,
-            "underlay-opacity": 0.25,
             "font-weight": "bold",
+            opacity: 1,
+            "min-zoomed-font-size": 0,
           },
         },
         {
@@ -249,12 +275,19 @@ export default function GraphView({
         {
           selector: "edge",
           style: {
-            width: 1.2,
+            width: 0.88,
             "line-color": colors.edge,
-            opacity: 0.55,
+            opacity: 0.46,
             "curve-style": "bezier",
-            "transition-property": "opacity",
-            "transition-duration": 150,
+            ...(data.focus && !dense
+              ? {
+                  label: "data(relation)",
+                  "font-size": 10,
+                  color: colors.muted,
+                  "text-outline-color": colors.surface,
+                  "text-outline-width": 2,
+                }
+              : {}),
           },
         },
         { selector: "edge[kind='parents']", style: { "line-style": "dashed" } },
@@ -265,7 +298,7 @@ export default function GraphView({
         },
         {
           selector: "node.path",
-          style: { "underlay-color": colors.complete, "underlay-opacity": 0.2 },
+          style: { color: colors.complete, "font-weight": "bold", opacity: 1 },
         },
         {
           selector: "edge.faded",
@@ -275,10 +308,36 @@ export default function GraphView({
     });
 
     cyRef.current = cy;
+    setGraph(cy);
     if (import.meta.env.DEV) {
       (window as unknown as { __aikgCy?: Core }).__aikgCy = cy;
     }
 
+    // Keep small maps legible after fitting a portrait viewport. Only
+    // presentation scales with zoom; a tap never feeds back into the layout.
+    let lastScale = 0;
+    const sizeForZoom = () => {
+      const zoom = cy.zoom();
+      const scale = Math.min(2.4, Math.max(0.54, 1 / zoom));
+      const compact = zoom < 0.85;
+      if (Math.abs(scale - lastScale) < 0.015) return;
+      lastScale = scale;
+      cy.batch(() => {
+        const nodes = cy.nodes();
+        nodes.style({
+          "font-size": (dense ? 14 : compact ? 12 : 16) * scale,
+          "text-max-width": (compact ? 100 : 236) * scale,
+          "text-margin-y": 14 * scale,
+          "text-outline-width": 2 * scale,
+        });
+        nodes.forEach((node) => {
+          const size = node.data("size") * scale;
+          node.style({ width: size, height: size });
+        });
+        nodes.filter(".hollow").style("border-width", 1.45 * scale);
+      });
+    };
+    cy.on("zoom", sizeForZoom);
     const saved = positionsRef.current;
     if (!data.nodes.some((node) => saved.has(node.id)) && data.nodes.length > 1)
       laidOutRef.current = false;
@@ -290,60 +349,35 @@ export default function GraphView({
       cy.viewport(viewportRef.current);
     }
 
-    let base = new Map<string, { x: number; y: number }>();
-    let paused = false;
     let started = false;
-    let last = 0;
-    let frame = 0;
-
-    const rebase = () => {
-      base = new Map(
-        cy.nodes().map((node) => [node.id(), { ...node.position() }]),
-      );
-    };
-
-    const drift = (now: number) => {
-      if (
-        motion.current &&
-        (!dense || cy.zoom() > 0.6) &&
-        !paused &&
-        !document.hidden &&
-        container.clientWidth &&
-        now - last >= 50
-      ) {
-        last = now;
-        const t = now / 1000;
-        cy.nodes().forEach((node, index) => {
-          const origin = base.get(node.id());
-          if (!origin) return;
-          node.position({
-            x: origin.x + Math.sin(t * 0.22 + index * 1.9) * 4,
-            y: origin.y + Math.cos(t * 0.17 + index * 2.7) * 4,
-          });
-        });
-      }
-      frame = window.requestAnimationFrame(drift);
-    };
-
-    const startDrift = (fitView: boolean) => {
+    const finishLayout = (fitView: boolean) => {
       if (started || cy.destroyed()) return;
       started = true;
-      if (fitView) {
-        cy.fit(undefined, Math.min(90, cy.width() * 0.16, cy.height() * 0.2));
+      if (fitView && innerHeight > innerWidth && !data.focus && !dense) {
+        const bounds = cy.nodes().boundingBox({ includeLabels: false });
+        if (bounds.w > bounds.h)
+          cy.nodes().positions((n) => ({
+            x: n.position("y"),
+            y: n.position("x"),
+          }));
+      }
+      if (!data.focus && beforeBranch.current) {
+        cy.viewport(beforeBranch.current);
+        beforeBranch.current = undefined;
+      } else if (fitView || data.focus) {
+        cy.fit(undefined, Math.min(96, cy.width() * 0.16, cy.height() * 0.2));
         const path = current.current;
         if (path && cy.getElementById(path).nonempty())
           cy.center(cy.getElementById(path));
       }
-      rebase();
-      last = performance.now();
-      frame = window.requestAnimationFrame(drift);
+      sizeForZoom();
     };
 
     let fallback = 0;
     if (!laidOutRef.current && dense) {
       layoutOverview(cy);
       laidOutRef.current = true;
-      startDrift(true);
+      finishLayout(true);
     } else if (!laidOutRef.current && cy.nodes().length > 0) {
       const layout = cy.layout({
         name: "cola",
@@ -360,11 +394,11 @@ export default function GraphView({
       } as LayoutOptions);
       cy.one("layoutstop", () => {
         laidOutRef.current = true;
-        startDrift(true);
+        finishLayout(true);
       });
       fallback = window.setTimeout(() => {
         laidOutRef.current = true;
-        startDrift(true);
+        finishLayout(true);
       }, 3000);
       layout.run();
     } else {
@@ -399,34 +433,24 @@ export default function GraphView({
           }
         }
       });
-      startDrift(false);
+      finishLayout(false);
     }
 
-    const grabs = new Map<string, { x: number; y: number }>();
-    cy.on("grab", "node", (event: EventObject) => {
-      const node = event.target as NodeSingular;
-      grabs.set(node.id(), { ...node.position() });
-      paused = true;
+    cy.on("tap", (event: EventObject) => {
+      if (event.target === cy) setPicked(undefined);
     });
-    cy.on("free", "node", (event: EventObject) => {
-      const node = event.target as NodeSingular;
-      const from = grabs.get(node.id());
-      grabs.delete(node.id());
-      paused = grabs.size > 0;
-      // A tap also emits grab/free. Only apply the user's displacement,
-      // never the animated offset of this node or its neighbours.
-      const origin = base.get(node.id());
-      if (!from || !origin) return;
-      const to = node.position();
-      origin.x += to.x - from.x;
-      origin.y += to.y - from.y;
+    cy.on("drag pan zoom", () => {
+      setHint(undefined);
+      cy.elements(".faded").removeClass("faded");
+      container.style.cursor = "default";
     });
-    cy.on("drag pan zoom", () => setHint(undefined));
     cy.on("tap", "node", (event: EventObject) => {
       const path = event.target.data("path") as string;
       setHint(undefined);
       if (!path) showRef.current("new", event.target.data("label"));
-      if (path && onOpenRef.current) onOpenRef.current(path);
+      if (!path) return;
+      if (current.current || routeRef.current.length) onOpenRef.current?.(path);
+      else setPicked(path);
     });
     cy.on("mouseover", "node", (event: EventObject) => {
       if (event.originalEvent?.type.startsWith("touch")) return;
@@ -472,21 +496,32 @@ export default function GraphView({
         const path = cy.nodes().filter((n) => ids.has(n.id()));
         if (path.length) cy.fit(path, Math.min(82, width * 0.16, height * 0.2));
       } else if (node?.nonempty()) cy.center(node);
+      else if (height > 0 && dh > height * 0.45)
+        cy.fit(undefined, Math.min(65, width * 0.13));
       else cy.panBy({ x: dw / 2, y: dh / 2 });
     });
     observer.observe(container);
 
     return () => {
-      // Preserve drift centres across refreshes and local graph switches.
-      for (const [id, origin] of base) saved.set(id, { ...origin });
+      // Only the initial layout or an explicit drag modifies coordinates.
+      cy.nodes().forEach((node) => {
+        saved.set(node.id(), { ...node.position() });
+      });
       viewportRef.current = { pan: { ...cy.pan() }, zoom: cy.zoom() };
       observer.disconnect();
       window.clearTimeout(fallback);
-      window.cancelAnimationFrame(frame);
       cy.destroy();
       cyRef.current = null;
     };
   }, [data, dark]);
+
+  useEffect(() => {
+    if (!graph || graph.destroyed()) return;
+    graph.batch(() => {
+      graph.nodes(".landmark").removeClass("landmark");
+      for (const id of featured) graph.getElementById(id).addClass("landmark");
+    });
+  }, [graph, featured]);
 
   useEffect(() => {
     const cy = cyRef.current;
@@ -517,10 +552,12 @@ export default function GraphView({
     const cy = cyRef.current;
     if (!cy) return;
     cy.nodes().removeClass("focused");
-    if (!focusPath || route.length) return;
-    const node = cy.getElementById(focusPath) as NodeSingular;
+    const id = focusPath || pick || focus;
+    if (!id) return;
+    const node = cy.getElementById(id) as NodeSingular;
     if (node.empty()) return;
     node.addClass("focused");
+    if (!focusPath || route.length) return;
 
     const timer = window.requestAnimationFrame(() => {
       if (cy.destroyed()) return;
@@ -539,11 +576,11 @@ export default function GraphView({
           },
           zoom,
         },
-        { duration: reduced ? 0 : 340, easing: "ease-in-out" },
+        { duration: reduced || !moving ? 0 : 340, easing: "ease-in-out" },
       );
     });
     return () => window.cancelAnimationFrame(timer);
-  }, [focusPath, data, dark, route.length, reduced]);
+  }, [focusPath, pick, focus, data, dark, route.length, reduced, moving]);
 
   const zoom = (factor: number) => {
     const cy = cyRef.current;
@@ -577,27 +614,51 @@ export default function GraphView({
   const empty = data !== null && data.nodes.length === 0;
 
   return (
-    <div className="graph">
+    <div
+      className={[
+        "graph",
+        !animate && "still",
+        branch && !focusPath && "local-map",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
+      <Starfield />
       {allowExplore ? (
         <div className="graph-actions">
-          {focusPath && !route.length && (
+          {branch && !focusPath && !route.length && (
+            <button onClick={leaveBranch} title="返回全图">
+              <ArrowLeft />
+              全图
+            </button>
+          )}
+          {(focusPath || branch) && !route.length && (
             <select
               aria-label="图谱范围"
               value={depth}
-              onChange={(e) => setDepth(Number(e.target.value))}
+              onChange={(e) =>
+                Number(e.target.value) === 0
+                  ? leaveBranch()
+                  : setDepth(Number(e.target.value))
+              }
             >
-              <option value={0}>全库</option>
+              {(!branch || focusPath) && <option value={0}>全库</option>}
               <option value={1}>一跳</option>
               <option value={2}>两跳</option>
             </select>
           )}
           <button
+            title="显示未来节点和待补链接"
             aria-pressed={explore}
             className={explore ? "primary" : "ghost"}
-            onClick={() => setExplore((value) => !value)}
+            onClick={() => {
+              setPicked(undefined);
+              if (branch && explore && !byPath.has(branch)) leaveBranch();
+              setExplore((value) => !value);
+            }}
           >
             <Orbit />
-            探索
+            线索
           </button>
         </div>
       ) : null}
@@ -606,7 +667,26 @@ export default function GraphView({
 
       <div className="graph-canvas" ref={containerRef} />
 
-      {hint && (
+      {graph && graph === cyRef.current && (
+        <GraphLights
+          cy={graph}
+          featured={featured}
+          active={active}
+          picked={pick}
+          onRead={(p) => onOpen?.(p)}
+          onExplore={(p) => {
+            if (!branch)
+              beforeBranch.current = {
+                pan: { ...graph.pan() },
+                zoom: graph.zoom(),
+              };
+            setPicked(undefined);
+            setBranch(p);
+            setDepth(1);
+          }}
+        />
+      )}
+      {hint && !pick && (
         <div className="hint">
           <b>{hint.text}</b>
           {byPath.get(hint.id)?.excerpt && (
@@ -617,13 +697,20 @@ export default function GraphView({
       {!empty && (
         <div className="zoom">
           <button
-            title={moving ? "暂停浮动" : "恢复浮动"}
+            disabled={reduced}
+            title={
+              reduced
+                ? "已跟随系统减少动态效果"
+                : moving
+                  ? "暂停动效"
+                  : "恢复动效"
+            }
             onClick={() => {
               persist("motion", !moving);
               setMoving(!moving);
             }}
           >
-            {moving ? <Pause /> : <Play />}
+            {moving && !reduced ? <Pause /> : <Play />}
           </button>
           <button
             title="适应画布"

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
-  PanelLeft,
+  History,
+  Search,
   PanelLeftClose,
   X,
   Compass,
@@ -19,7 +20,7 @@ import {
 import { useVaultEvents } from "./lib/useVaultEvents";
 import GraphView from "./components/GraphView";
 import Login from "./components/Login";
-import NoteList from "./components/NoteList";
+import NoteList, { Mark } from "./components/NoteList";
 import NotePane from "./components/NotePane";
 
 export default function App() {
@@ -63,7 +64,7 @@ function Desk({
   const [route, setRoute] = useState<Step[]>([]);
   const [nav, setNav] = useState({ paths: [] as string[], index: -1 });
   const path = nav.paths[nav.index];
-  const [side, setSide] = useState(!matchMedia("(max-width: 940px)").matches);
+  const [side, setSide] = useState(false);
   const [panel, setPanel] = useState<Panel>("library");
   const [seed, setSeed] = useState("");
   const [focus, setFocus] = useState(false);
@@ -97,7 +98,7 @@ function Desk({
   useEffect(() => {
     const compact = matchMedia("(max-width: 940px)");
     const change = () => {
-      setSide(!compact.matches);
+      if (compact.matches) setSide(false);
       if (compact.matches) setFocus(false);
     };
     compact.addEventListener("change", change);
@@ -132,6 +133,12 @@ function Desk({
     setPanel(name);
     setSeed(text);
   }
+  function search() {
+    show("library");
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLInputElement>(".search")?.select(),
+    );
+  }
   function toggleStar(id: string) {
     const next = stars.includes(id)
       ? stars.filter((k) => k !== id)
@@ -153,15 +160,11 @@ function Desk({
       if (e.isComposing || e.defaultPrevented) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        show("library");
-        requestAnimationFrame(() => {
-          document.querySelector<HTMLInputElement>(".search")?.select();
-        });
+        search();
       } else if (e.key === "Escape") {
         if (focus) setFocus(false);
         else if (panel !== "library") show("library");
-        else if (side && matchMedia("(max-width: 940px)").matches)
-          setSide(false);
+        else if (side) setSide(false);
         else if (path) close();
       }
     }
@@ -236,23 +239,44 @@ function Desk({
         </aside>
         <section className="graph-pane">
           <div className="map-nav">
-            <button title={side ? "收起目录" : "展开目录"} onClick={toggle}>
-              {side ? <PanelLeftClose /> : <PanelLeft />}
-            </button>
             <button
-              title="后退"
-              disabled={nav.index <= 0}
-              onClick={() => move(nav.index - 1)}
+              className="atlas-toggle"
+              title={side ? "收起目录" : "展开目录"}
+              aria-expanded={side}
+              onClick={toggle}
             >
-              <ChevronLeft />
+              {side ? (
+                <PanelLeftClose />
+              ) : (
+                <>
+                  <Mark />
+                  <span>Aika</span>
+                </>
+              )}
             </button>
-            <button
-              title="前进"
-              disabled={nav.index >= nav.paths.length - 1}
-              onClick={() => move(nav.index + 1)}
-            >
-              <ChevronRight />
-            </button>
+            {!side && (
+              <button className="map-search" title="搜索笔记" onClick={search}>
+                <Search />
+              </button>
+            )}
+            {nav.paths.length > 1 && (
+              <>
+                <button
+                  title="后退"
+                  disabled={nav.index <= 0}
+                  onClick={() => move(nav.index - 1)}
+                >
+                  <ChevronLeft />
+                </button>
+                <button
+                  title="前进"
+                  disabled={nav.index >= nav.paths.length - 1}
+                  onClick={() => move(nav.index + 1)}
+                >
+                  <ChevronRight />
+                </button>
+              </>
+            )}
           </div>
           {error && (
             <button className="error" onClick={refresh}>
@@ -286,14 +310,16 @@ function Desk({
             </div>
           ) : (
             atlas.items.length > 0 && (
-              <button
-                className="wander"
-                onClick={wander}
-                title="优先打开一篇未读笔记"
-              >
-                <Compass />
-                漫游
-              </button>
+              <div className="wander">
+                <button title="阅读轨迹" onClick={() => show("history")}>
+                  <History />
+                  足迹
+                </button>
+                <button onClick={wander} title="优先打开一篇未读笔记">
+                  <Compass />
+                  漫游
+                </button>
+              </div>
             )
           )}
         </section>

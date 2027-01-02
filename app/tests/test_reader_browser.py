@@ -109,6 +109,7 @@ def test_mobile_outline_and_focus(reader):
     result = page.request.put(f"{base}/api/notes/long.md", data={"content": text})
     assert result.ok
     page.reload()
+    page.get_by_title("展开目录").click()
     page.locator(".row").filter(has_text="观察").click()
     page.set_viewport_size({"width": 320, "height": 680})
     page.get_by_title("文章目录").click()
@@ -124,3 +125,88 @@ def test_mobile_outline_and_focus(reader):
     playwright.expect(page.locator(".tools")).to_be_in_viewport()
     page.get_by_title("更多操作").click()
     playwright.expect(heading).to_be_in_viewport()
+
+
+def test_graph_lights_and_local_exploration(reader):
+    page = reader
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator(".example").click()
+    page.locator(".wiki").first.wait_for()
+    page.evaluate("""() => {
+        window.graph = () => document.querySelector(".graph-canvas")._cyreg.cy
+        window.positions = () => Object.fromEntries(
+            graph().nodes().map(n => [n.id(), {...n.position()}]))
+    }""")
+    page.wait_for_function("graph().nodes().length === 9 && !graph().animated()")
+    page.get_by_title("收藏笔记").click()
+    page.get_by_title("返回星图").click()
+    page.mouse.move(5, 120)
+    page.get_by_title("适应画布").click()
+    page.mouse.move(5, 120)
+    page.locator(".halo").first.wait_for()
+    assert page.locator(".sidebar").is_hidden()
+    assert page.locator(".halo").count() == 2
+    assert page.locator(".halo").first.evaluate("el => getComputedStyle(el).animationName") == "none"
+    page.emulate_media(reduced_motion="no-preference")
+    page.wait_for_function("""getComputedStyle(document.querySelector('.halo')).animationName
+        === 'halo-breath'""")
+    start = page.evaluate("positions()")
+    x, y, path = page.evaluate("""() => {
+        const g=graph(), n=g.nodes('.gold').first(), p=n.renderedPosition()
+        const box=g.container().getBoundingClientRect()
+        return [box.x+p.x,box.y+p.y,n.id()]
+    }""")
+    page.mouse.move(x, y)
+    focus = page.locator(".halo.steady")
+    playwright.expect(focus).to_have_attribute("data-id", path)
+    assert focus.evaluate("el => getComputedStyle(el).animationName") == "none"
+    page.mouse.click(x, y)
+    page.mouse.move(5, 120)
+    playwright.expect(focus).to_have_attribute("data-id", path)
+    page.locator(".node-actions").get_by_text("探索").click()
+    page.wait_for_function("graph().nodes().length < 9 && graph().nodes().length > 0")
+    playwright.expect(focus).to_have_attribute("data-id", path)
+    page.get_by_title("返回全图").click()
+    page.wait_for_function("graph().nodes().length === 9")
+    assert page.evaluate("positions()") == start
+    page.mouse.click(x, y)
+    page.locator(".node-actions").get_by_text("阅读").click()
+    page.locator(".wiki").first.wait_for()
+    playwright.expect(page.locator(".graph")).to_have_class("graph still")
+    page.get_by_title("返回星图").click()
+    page.get_by_title("暂停动效").click()
+    playwright.expect(page.locator(".graph")).to_have_class("graph still")
+    assert page.evaluate("positions()") == start
+
+
+def test_hollow_nodes_and_mobile_controls(reader):
+    page = reader
+    base = page.url.rstrip("/")
+    notes = {
+        "root": "type: moc\nstatus: complete",
+        "paper": "type: source",
+        "connection": "type: concept\ntopic: [数学, 投资]",
+        "next": "type: future\nstatus: future",
+    }
+    for name, metadata in notes.items():
+        links = "[[paper]] [[connection]] [[next]] [[unknown]]" if name == "root" else ""
+        result = page.request.put(
+            f"{base}/api/notes/{name}.md",
+            data={"content": f"---\ntitle: {name}\n{metadata}\n---\n{links}\n"},
+        )
+        assert result.ok
+    page.set_viewport_size({"width": 360, "height": 740})
+    page.reload()
+    page.locator(".graph-canvas").wait_for()
+    page.evaluate("window.graph = () => document.querySelector('.graph-canvas')._cyreg.cy")
+    page.wait_for_function("document.querySelector('.graph-canvas')._cyreg?.cy?.nodes().length === 3")
+    assert sorted(page.evaluate("graph().nodes('.hollow').map(n => n.data('label'))")) == [
+        "connection", "paper"
+    ]
+    page.get_by_title("显示未来节点和待补链接").click()
+    page.wait_for_function("graph().nodes('.hollow').length === 4")
+    assert page.evaluate("graph().nodes().every(n => n.style('shape') === 'ellipse')")
+    page.get_by_title("适应画布").click()
+    assert page.evaluate("parseFloat(graph().nodes('.gold').first().renderedStyle('font-size'))") >= 11
+    bar = page.locator(".wander").bounding_box()
+    assert bar["x"] + bar["width"] <= page.locator(".zoom").bounding_box()["x"]
